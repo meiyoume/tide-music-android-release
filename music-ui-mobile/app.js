@@ -13,6 +13,16 @@
 const $  = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.prototype.slice.call((r || document).querySelectorAll(s));
 
+/* 高频 DOM 引用缓存。
+   进度每秒刷 4 次，每次都 querySelector 五个节点是白烧；这里懒取一次留着。
+   节点是静态的（id 不会变、不会被重建），缓存安全。 */
+const EL = Object.create(null);
+function el(id) {
+  var n = EL[id];
+  if (!n) { n = EL[id] = document.getElementById(id); }
+  return n;
+}
+
 function fmt(sec) {
   sec = Math.max(0, Math.round(sec || 0));
   const m = Math.floor(sec / 60);
@@ -391,6 +401,10 @@ const state = {
 
   current: null,        // 当前播放歌曲
   isPlay: false,
+  /* 倍速（1 = 原速）。内核有 player.playbackRate（见 defaultSetting.ts），
+     桥把它随 player 事件上报（bridge.ts playerSnapshot 的 rate 字段）。
+     预测进度要按倍速走，否则 2x 播放时预测永远追不上真实位置。 */
+  rate: 1,
   position: 0,
   duration: 0,
   mode: 2,
@@ -1470,15 +1484,22 @@ function applyPlayer(p) {
   state.current = song;
   state.hasTrack = true;
   state.miniActive = true;
+  /* 播放/暂停先结算预测进度，再改 state.isPlay。
+     不这么做的话：暂停态拖到 200s（预测冻结在 200），点播放后 isPlay 变 true，
+     下一帧 predicted 就从「松手时刻」起算，等于凭空多跳了静置的那几秒 ——
+     真机上是「暂停拖动后一播放，条子往前蹦」。这里用**旧的** isPlay 把预测
+     结算到当前时刻，再重锚定基准。 */
+  if (seekPhase !== 'idle') settleSeekPrediction(performance.now());
   state.isPlay = !!p.isPlay;
+  if (p.rate > 0) state.rate = p.rate;
   state.mode = p.mode != null ? p.mode : state.mode;
   state.liked = !!p.liked;
   if (p.duration) state.duration = p.duration;
   if (p.position != null) state.position = p.position;
 
   if (songChanged) {
-    /* 换歌了：上一首的 seek 预测作废，别把新歌的进度画成旧目标 */
-    seekPredActive = false;
+    /* 换歌了：上一首的 seek 状态作废，别把新歌的进度画成旧目标 */
+    resetSeekState();
     $('#pTitle').textContent = song.name;
     $('#pArtist').textContent = song.singer + (song.album ? ' · ' + song.album : '');
     $('#miniTitle').textContent = song.name;
@@ -1519,8 +1540,12 @@ function applyProgress(p) {
   if (!p) return;
   state.position = p.position || 0;
   if (p.duration) state.duration = p.duration;
-  const durEl = $('#pDur');
-  if (durEl && state.duration) durEl.textContent = fmt(state.duration);
+  /* 倍速随进度带一份：改倍速不一定触发 player 事件，靠它兜住 */
+  if (p.rate > 0) state.rate = p.rate;
+  /* duration 文本只在真的变了才写：每秒 4 次无条件 textContent = 白重排 */
+  const durEl = el('pDur');
+  const durTxt = state.duration ? fmt(state.duration) : '';
+  if (durEl && durTxt && durEl.textContent !== durTxt) durEl.textContent = durTxt;
   updateProgressUI();
   syncLyric();
 }
@@ -1532,47 +1557,145 @@ function applyProgress(p) {
    里 .bar__fill 那段注释）。写的是 transform 不是 width，重排一帧都不会有。 */
 let progressSig = null;
 
-/* 拖进度条时的状态位。
-   seeking：手指按在条上，内核推送的进度一律不画（由 paint 接管）。
-   seekPred*：松手后的「预测进度」。不再依赖内核回报 —— 从目标位置按时间自己往前走。
-     原因：真机上 seek 有延迟、还会晚到 100~300ms 的旧进度包、甚至先回退再前进，
-     任何「识别哪些包是旧的」的方案都会漏；干脆在交还前完全不听它的。
-     交还条件：内核位置与预测值差 ≤2.5 秒（真的跟上了），或超过 10 秒（seek 失败兜底）。
-     暂停时预测冻结（state.isPlay 由 player 事件更新）。 */
-let seeking = false;
+/* 进度条几何：knob 的位移改用 transform 之后，必须知道轨道的像素宽度 ——
+   百分比 translateX 是按元素自身宽度（14px 的圆点）算的，对不齐。
+   .bar 只有上下 padding，所以 clientWidth 就是轨道宽度；窗口尺寸变了就失效重测。 */
+let barW = 0;
+function trackWidth() {
+  if (barW > 0) return barW;
+  const bar = el('pBar');
+  const w = bar ? bar.clientWidth : 0;
+  /* 只有量到 > 0 才缓存：首帧/隐藏态（播放页没打开时 clientWidth 可能是 0）
+     若把 0 存进去，圆点会永久卡在 0px，直到窗口 resize 才恢复。 */
+  if (w > 0) barW = w;
+  return w;
+}
+window.addEventListener('resize', function () { barW = 0; progressSig = null; }, { passive: true });
+
+/* ── seek 两阶段状态机 ─────────────────────────────────────────
+   idle    没有 seek 在进行：内核说什么都信（通知栏/蓝牙耳机/后台切回的正常跳变
+           必须立刻跟上，不能永久拦截）。
+   pending 刚松手，等内核把位置对上目标。兜底 15 秒（弱网缓冲 + 远程音源）。
+   grace   对上了之后的 1.5 秒守护期，只挡「晚到的旧包」，到期自动回 idle。
+
+   为什么不是「一次对上就永久过滤」：1.9.40 的真机数据显示旧包来得极快
+   （松手后 48ms 一条），但永久守着会把 2 秒后外部推来的正常跳变吞掉。
+
+   采信区间（pending）：pos >= target - 1.5 且 pos <= 预测值 + 2.5
+     · 往回 1.5 秒：缓冲/解码让位置可能停在目标前一点
+     · 往前按倍速算：2x 播放时 4 秒缓冲后真实位置就是 target + 8，
+       固定 ±3 秒会把合法包全丢掉（测试场景 5）
+   预测值本身按倍速推进，暂停时冻结 —— 播放态切换前先 settle，见 applyPlayer。 */
+const SEEK_PENDING_MS = 15000;
+const SEEK_GRACE_MS = 1500;
+let seeking = false;           // 手指按在条上（拖拽进行中）
+let seekPhase = 'idle';
+let seekTarget = 0;
+let seekStartedAt = 0;
+let seekGraceUntil = 0;
 let seekPred = 0;
 let seekPredAt = 0;
-let seekPredUntil = 0;
-let seekPredActive = false;
+
+function seekRate() {
+  const r = Number(state.rate);
+  return r > 0 ? r : 1;
+}
+/* 用**当前**（即将失效的）播放状态把预测结算到 now，并重锚定基准。
+   播放/暂停切换**之前**必须调：否则预测会按新的 isPlay 把静置的那几秒
+   也算进播放时间，条子凭空往前蹦（测试场景 2）。 */
+function settleSeekPrediction(now) {
+  if (seekPhase === 'idle') return;
+  const dt = (now - seekPredAt) / 1000;
+  if (state.isPlay && dt > 0) seekPred += dt * seekRate();
+  seekPredAt = now;
+}
+function predictedAt(now) {
+  const dt = (now - seekPredAt) / 1000;
+  return seekPred + (state.isPlay && dt > 0 ? dt * seekRate() : 0);
+}
+function resetSeekState(now) {
+  seekPhase = 'idle';
+  seekGraceUntil = 0;
+  seekStartedAt = now || 0;
+  seekPred = state.position || 0;
+  seekPredAt = now || 0;
+}
+function beginSeekState(target, now) {
+  seekTarget = target;
+  seekStartedAt = now;
+  seekPred = target;
+  seekPredAt = now;
+  seekGraceUntil = 0;
+  seekPhase = 'pending';
+}
 
 /* 现在哪条进度条是看得见的：'player' / 'mini' / null（都看不见） */
 function progressTarget() {
-  if ($('#player').classList.contains('is-open')) return 'player';
-  const mini = $('#mini');
-  if (mini.hidden || mini.classList.contains('is-stowed')) return null;
+  const p = el('player');
+  const m = el('mini');
+  if (p && p.classList.contains('is-open')) return 'player';
+  if (!m || m.hidden || m.classList.contains('is-stowed')) return null;
   return 'mini';
 }
 
+/* 播放页那条：fill 用 scaleX，圆点用 --knob-x（transform 位移） */
+function paintPlayerProgress(pct, cur) {
+  const ratio = Math.max(0, Math.min(1, pct / 100));
+  const fill = el('pFill');
+  const knob = el('pKnob');
+  const curEl = el('pCur');
+  if (fill) fill.style.transform = 'scaleX(' + ratio + ')';
+  if (knob) knob.style.setProperty('--knob-x', (ratio * trackWidth()).toFixed(1) + 'px');
+  if (curEl && cur != null) curEl.textContent = cur;
+}
+
 function updateProgressUI() {
-  /* 手指在条上：位置由 paint() 接管（见下面「进度条拖拽」） */
+  /* 手指在条上：位置由 paint 接管（见下面「进度条拖拽」） */
   if (seeking) return;
-  /* 松手 seek 后的预测窗：条子按目标 + 时间自己走，内核说什么都不听。
-     一旦内核位置与预测对上（≤3 秒），就把基准换成真实位置、继续守着 ——
-     这不是"跟上了就关闭"，而是留成一道**持续跳变过滤**：跟得上的事件照常画，
-     晚到的旧包（差几十秒）被丢掉。10 秒都对不上就放弃（seek 真的失败了）。
-     单曲循环从末尾跳回 0 是合法的，单独放行。 */
-  if (seekPredActive) {
+  if (seekPhase !== 'idle') {
     const now = performance.now();
-    const predicted = seekPred + (state.isPlay ? (now - seekPredAt) / 1000 : 0);
-    const looping = state.duration > 0 && predicted > state.duration - 5 && state.position < 5;
-    if (Math.abs(state.position - predicted) <= 3 || looping) {
+    const predicted = predictedAt(now);
+    const rate = seekRate();
+    /* 单曲循环从末尾回 0 是合法的，但只在**真的在单曲循环**、
+       且已经过了刚松手那 1.5 秒（旧包最晚也就这个量级）时才放行。
+       否则「0:02 拖到末尾」时那条 pos=2 的旧包会被当成回绕放过去（场景 4）。
+       state.mode：0 顺序 / 1 随机 / 2 单曲循环（bridge.ts PLAY_MODE_TO_UI）。 */
+    const loopBack = state.mode === 2 &&
+      seekPhase !== 'pending' &&
+      now - seekStartedAt > SEEK_GRACE_MS &&
+      state.duration > 0 && predicted > state.duration - 5 && state.position < 5;
+    if (loopBack) {
       seekPred = state.position;
       seekPredAt = now;
-      seekPredUntil = now + 10000;
-    } else if (now > seekPredUntil) {
-      seekPredActive = false;     // 10 秒都没对上：放弃预测，接受真实位置
-    } else {
-      state.position = Math.max(0, Math.min(predicted, state.duration || predicted));
+      seekGraceUntil = now + SEEK_GRACE_MS;
+      if (seekPhase === 'pending') seekPhase = 'grace';
+    } else if (seekPhase === 'pending') {
+      const lo = seekTarget - 1.5;
+      const hi = predicted + 2.5;         // 预测里已经包含 elapsedSec * rate
+      if (state.position >= lo && state.position <= hi) {
+        /* 对上了：换成真实基准，进入短守护期 */
+        seekPred = state.position;
+        seekPredAt = now;
+        seekGraceUntil = now + SEEK_GRACE_MS;
+        seekPhase = 'grace';
+      } else if (now - seekStartedAt > SEEK_PENDING_MS) {
+        seekPhase = 'idle';               // 15 秒都没对上：seek 真失败了
+      } else {
+        state.position = Math.max(0, Math.min(predicted, state.duration || predicted));
+      }
+    } else { /* grace：固定 1.5 秒守护，**不随事件顺延** ——
+                 顺延的话正常播放每 250ms 一条「差不多」的包会把它无限续期，
+                 又变成"整首歌永久拦截"，外部跳变（通知栏）就永远进不来。 */
+      const closeEnough = Math.abs(state.position - predicted) <= 3 * rate;
+      if (closeEnough) {
+        seekPred = state.position;
+        seekPredAt = now;
+      } else if (now > seekGraceUntil) {
+        seekPhase = 'idle';                     // 守护期满：外部合法跳变直接接受
+      } else {
+        state.position = Math.max(0, Math.min(predicted, state.duration || predicted));
+      }
+      if (now > seekGraceUntil) seekPhase = 'idle';   // 到点就退，不管这一包匹配与否
     }
   }
   const d = state.duration || 1;
@@ -1585,11 +1708,10 @@ function updateProgressUI() {
   if (sig === progressSig) return;
   progressSig = sig;
   if (where === 'player') {
-    $('#pFill').style.transform = 'scaleX(' + (pct / 100) + ')';
-    $('#pKnob').style.left = pct + '%';
-    $('#pCur').textContent = cur;
+    paintPlayerProgress(pct, cur);
   } else if (where === 'mini') {
-    $('#miniFill').style.transform = 'scaleX(' + (pct / 100) + ')';
+    const f = el('miniFill');
+    if (f) f.style.transform = 'scaleX(' + (pct / 100) + ')';
   }
 }
 
@@ -2859,8 +2981,15 @@ function bind() {
    * 3) 移动事件可能比屏幕刷新还密，每来一个就写三个 DOM。改成攒到下一帧画一次。
    *
    * 松手时先把条子和时间画在松手的位置（还在 is-dragging，没有过渡），再去 seek，
-   * 这样不用等内核下一帧进度事件 —— 原来松手后要愣 0~250ms 才动。 */
-  const bar = $('#pBar');
+   * 这样不用等内核下一帧进度事件 —— 原来松手后要愣 0~250ms 才动。
+   *
+   * 提交与取消分开（v1.9.43）：
+   *   commitDrag 只由 pointerup 触发，才发 Tide.seek；
+   *   cancelDrag 由 pointercancel / lostpointercapture / blur / 页面隐藏触发，
+   *   只复位状态、回到内核真实位置，绝不发 seek —— 否则「来电打断」「切后台」
+   *   会把没拖完的位置当成用户意图提交上去。
+   */
+  const bar = el('pBar') || $('#pBar');
   let dragging = false;
   let seekRatio = 0;
   let barBox = null;
@@ -2875,9 +3004,14 @@ function bind() {
   function paintBar() {
     rafId = 0;
     const ratio = seekRatio;
-    $('#pFill').style.transform = 'scaleX(' + ratio + ')';
-    $('#pKnob').style.left = ratio * 100 + '%';
-    $('#pCur').textContent = fmt(ratio * (state.duration || 0));
+    const fill = el('pFill');
+    const knob = el('pKnob');
+    const cur = el('pCur');
+    if (fill) fill.style.transform = 'scaleX(' + ratio + ')';
+    /* 圆点用 transform 位移：百分比 translateX 是按圆点自身宽度算的，
+       对不齐轨道，必须换算成像素（--knob-x，见 styles.css）。 */
+    if (knob) knob.style.setProperty('--knob-x', (ratio * trackWidth()).toFixed(1) + 'px');
+    if (cur) cur.textContent = fmt(ratio * (state.duration || 0));
   }
 
   function schedulePaint() {
@@ -2885,12 +3019,22 @@ function bind() {
     rafId = requestAnimationFrame(paintBar);
   }
 
+  /** 摘 .is-dragging：延后两帧，让「无过渡的目标位置」先真的画出来 */
+  function releaseDragClasses(seq) {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (dragging || seq !== dragSeq) return;
+      bar.classList.remove('is-dragging');
+      document.documentElement.classList.remove('is-seeking');
+    }));
+  }
+
   bar.addEventListener('pointerdown', e => {
     if (!(state.duration > 0)) return;      // 时长还没到手，拖了也没意义
     dragSeq++;
     dragging = true;
     seeking = true;
-    seekPredActive = false;
+    /* 手指按下的瞬间就退出预测态：拖动期间由 paint 接管，松开再重新进入 */
+    resetSeekState(performance.now());
     barBox = bar.getBoundingClientRect();   // 只在这里量一次
     bar.classList.add('is-dragging');
     document.documentElement.classList.add('is-seeking');
@@ -2905,7 +3049,8 @@ function bind() {
     schedulePaint();
   });
 
-  function endDrag() {
+  /** 松手提交：画定目标 → 进 pending → 发 seek */
+  function commitDrag() {
     if (!dragging) return;
     dragging = false;
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
@@ -2913,24 +3058,15 @@ function bind() {
     /* 先乐观画定（还带着 is-dragging，没有过渡），再摘类、再去 seek */
     state.position = target;
     paintBar();
-    /* 延后两帧再摘类：快速点一下时 pointerdown/up 可能落在同一帧，
-       当场摘掉 transition 会让浏览器从旧位置补一段 .28s 过渡（看着慢半拍）。
-       先保证目标位置在「无过渡」状态下真的画出来，再恢复过渡。 */
-    const seq = dragSeq;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (dragging || seq !== dragSeq) return;
-      bar.classList.remove('is-dragging');
-      document.documentElement.classList.remove('is-seeking');
-    }));
+    releaseDragClasses(dragSeq);
     seeking = false;
-    if (target > 0) {
-      seekPred = target;
-      seekPredAt = performance.now();
-      seekPredUntil = seekPredAt + 10000;
-      seekPredActive = true;
+    /* 拖到 0:00 也要 seek —— 以前写的是 target > 0，等于「拖动到开头」这个
+       最常用的操作之一完全没反应（回到开头只能靠上一首/播完）。 */
+    if (state.duration > 0 && Number.isFinite(target) && target >= 0) {
+      beginSeekState(target, performance.now());
       Tide.seek(target).catch(err => {
         /* seek 直接失败了：放弃预测，立刻回到内核的真实位置 */
-        seekPredActive = false;
+        resetSeekState(performance.now());
         progressSig = null;
         updateProgressUI();
         log(err);
@@ -2939,8 +3075,30 @@ function bind() {
     progressSig = null;
     syncLyric();
   }
-  bar.addEventListener('pointerup', endDrag);
-  bar.addEventListener('pointercancel', endDrag);
+
+  /** 取消（pointercancel / 抢走捕获 / 失焦 / 切页）：复位，不发 seek */
+  function cancelDrag() {
+    if (!dragging) return;
+    dragging = false;
+    dragSeq++;                              // 让挂起的 releaseDragClasses 失效
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    seeking = false;
+    bar.classList.remove('is-dragging');
+    document.documentElement.classList.remove('is-seeking');
+    /* state.position 全程没被拖拽改过（paint 只写 DOM），这里直接重画真实进度 */
+    progressSig = null;
+    updateProgressUI();
+    syncLyric();
+  }
+
+  bar.addEventListener('pointerup', commitDrag);
+  bar.addEventListener('pointercancel', cancelDrag);
+  bar.addEventListener('lostpointercapture', cancelDrag);
+  /* 切后台/来电/系统弹窗：pointerup 可能永远不来 */
+  window.addEventListener('blur', cancelDrag);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') cancelDrag();
+  });
 
   /* 开关。原来的「单选圆点 / 分段控件 / 步进器」三个捕获处理器跟着它们
      的界面一起删掉了 —— 那些控件现在一个都不存在，留着只是让每次点击

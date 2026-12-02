@@ -517,6 +517,7 @@
   "version_tip_checking": "检查更新中...⏳",
   "version_tip_downloaded": "安装包已经下载完毕。",
   "version_tip_failed": "下载失败，已自动尝试多个下载源。可以点「重试」，或点下方链接用浏览器手动下载。",
+  "version_tip_install_failed": "安装包已下载完成，但没能打开系统安装页。请再点一次「安装」，或到「设置 → 软件更新」里重试。",
   "version_tip_latest": "软件已是最新，尽情地体验吧~🥂",
   "version_tip_min": "已切换到后台下载，你可以去「设置 → 软件更新」重新打开本弹窗哦",
   "version_tip_unknown": "获取最新版本信息失败，建议手动去项目地址检查是否有新版本",

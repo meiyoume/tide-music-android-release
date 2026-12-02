@@ -646,14 +646,49 @@ function buildNativeBackend() {
   var pending = {};
   var seq = 0;
 
-  function call(cmd, args) {
+  /* 桥超时分级。
+   *
+   * 原来是一刀切 20 秒，两个问题：
+   *   · 播放控制类（toggle/seek）正常几毫秒就回，真挂了也要让用户立刻知道，
+   *     等 20 秒按钮一直没反应；
+   *   · 网络重型命令（检查更新要并发拉 7 个 manifest 源；导入音源要下载并解析
+   *     一个脚本；批量下载要等内核回执）超过 20 秒是常态，20 秒会把「正常但慢」
+   *     判成失败。
+   * 另外每个已完成的命令都还挂着一个 20 秒的 setTimeout 不放，长时间用下来
+   * 定时器会累积（虽然量小，但没有理由留着）。
+   */
+  var TIMEOUT_LIGHT = 8000;
+  var TIMEOUT_DEFAULT = 15000;
+  var TIMEOUT_HEAVY = 30000;
+  var TIMEOUT_BY_CMD = {
+    /* 播放控制与轻量状态：内核只是改个字段/发个信号，几次事件循环就该回 */
+    play: TIMEOUT_LIGHT, toggle: TIMEOUT_LIGHT, next: TIMEOUT_LIGHT,
+    prev: TIMEOUT_LIGHT, seek: TIMEOUT_LIGHT, setMode: TIMEOUT_LIGHT,
+    like: TIMEOUT_LIGHT, queuePlay: TIMEOUT_LIGHT, queueClear: TIMEOUT_LIGHT,
+    /* 网络重型：并发抢 manifest / 下载脚本 / 批量入队 */
+    checkUpdate: TIMEOUT_HEAVY,
+    importApiSourceUrl: TIMEOUT_HEAVY,
+    importApiSourceFile: TIMEOUT_HEAVY,
+    downloadSong: TIMEOUT_HEAVY,
+    downloadList: TIMEOUT_HEAVY,
+    /* init 也算重型：它要等内核初始化完成（kernelReady）才回数据，
+       低端机冷启动时 RN 的 JS 线程很忙，实测撞过 20 秒桥超时（见
+       TideShell.tsx 那段注释）。给 8 秒会让冷启动直接判失败。 */
+    init: TIMEOUT_HEAVY,
+  };
+
+  function call(cmd, args, timeoutMs) {
     return new Promise(function (resolve, reject) {
       var id = 'r' + (++seq);
-      pending[id] = { resolve: resolve, reject: reject };
-      window.ReactNativeWebView.postMessage(JSON.stringify({ id: id, cmd: cmd, args: args || {} }));
-      setTimeout(function () {
+      var wait = typeof timeoutMs === 'number' && timeoutMs > 0
+        ? timeoutMs
+        : (TIMEOUT_BY_CMD[cmd] || TIMEOUT_DEFAULT);
+      var timer = setTimeout(function () {
         if (pending[id]) { delete pending[id]; reject(new Error('bridge timeout: ' + cmd)); }
-      }, 20000);
+      }, wait);
+      /* 把定时器句柄一起存着：reply 一到就清掉，不让它挂满 15/30 秒 */
+      pending[id] = { resolve: resolve, reject: reject, timer: timer };
+      window.ReactNativeWebView.postMessage(JSON.stringify({ id: id, cmd: cmd, args: args || {} }));
     });
   }
 
@@ -668,6 +703,7 @@ function buildNativeBackend() {
       var p = pending[id];
       if (!p) return;
       delete pending[id];
+      if (p.timer) clearTimeout(p.timer);
       ok ? p.resolve(data) : p.reject(new Error(data && data.message || 'bridge error'));
     },
     event: function (name, payload) {
@@ -865,16 +901,25 @@ var Tide = {
   _lastTheme: isNative ? null : function () { return previewThemePayload.last; },
 };
 
-/* 把后端方法原样挂到门面上 */
-['home','charts','chartCovers','chartDetail','library','playlistDetail','search','searchPlaylists','hot','tips',
-  'checkUpdate',
-  'history','addHistory','clearHistory','play','toggle','next','prev','seek',
-  'setMode','like','queue','queuePlay','queueClear','lyrics','toast','navState',
-  'downloadSong','downloadList','downloads','downloadDelete',
-  'openNativeSettings','openNativePage','setBootBg','setDesktopLyric','square','daily','collectList','share',
-  'createPlaylist','theme','soundEffect','soundEffectSet','apiSources','setApiSource',
-  'searchSources','setSearchSource','chartSources','setChartSource','squareSources','setSquareSource',
-  'importApiSourceUrl','importApiSourceFile','removeApiSource'].forEach(function (m) {
+/* 把后端方法原样挂到门面上。
+ *
+ * 以前这里是一张**手写的白名单数组**，新增后端方法忘了往数组里加，它就悄悄
+ * 变成 undefined，界面上表现成「点了没反应」—— v1.9.36 的「检查更新永远失败」
+ * 就是 checkUpdate 漏在这张表里（见 TIDE-ANDROID.md）。数组和调用点之间没有
+ * 任何静态约束，所以那类 bug 只能靠人肉记住「两处一起改」。
+ *
+ * 现在改成遍历后端对象自己：后端有什么就挂什么，天然不会再漏。
+ * 只排除这几个保留键：
+ *   name —— 后端标识，已经挂成 Tide.backend（字符串）
+ *   on   —— 事件订阅，门面上有一份同样的转发（签名与调用方式都特殊）
+ *   init —— 单独挂，因为要在门面上写注释说明它的返回形状
+ */
+var RESERVED = { name: 1, on: 1, init: 1 };
+Object.keys(backend).forEach(function (m) {
+  if (RESERVED[m]) return;
+  /* 下划线开头的是后端私有方法（内部工具），不该出现在门面上 */
+  if (m.charAt(0) === '_') return;
+  if (typeof backend[m] !== 'function') return;
   Tide[m] = function () { return backend[m].apply(backend, arguments); };
 });
 

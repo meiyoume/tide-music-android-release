@@ -6,7 +6,7 @@ import { renderMarkdown } from '@/utils/markdown'
 
 import Button from '@/components/common/Button'
 import { openReleasePage, updateApp } from '@/utils/version'
-import { createStyle } from '@/utils/tools'
+import { createStyle, toast } from '@/utils/tools'
 import { useTheme } from '@/store/theme/hook'
 import { type VersionInfo } from '@/store/version/state'
 import Text from '@/components/common/Text'
@@ -112,10 +112,10 @@ const VersionModal = ({ componentId }: { componentId: string }) => {
              以前这里直接写 0 B/0 B (0%)，用户以为点了没反应（真机反馈）。 */
           setTip(progress.current
             ? t('version_btn_downloading', {
-                total: sizeFormate(progress.total),
-                current: sizeFormate(progress.current),
-                progress: progress.total ? (progress.current / progress.total * 100).toFixed(2) : '0',
-              })
+              total: sizeFormate(progress.total),
+              current: sizeFormate(progress.current),
+              progress: progress.total ? (progress.current / progress.total * 100).toFixed(2) : '0',
+            })
             : t('version_tip_connecting'))
           if (ignoreBtnConfig.show) ignoreBtnConfig.show = false
           if (!confirmBtn.disabled) setConfirmBtn({ text: t('version_btn_update'), show: true, disabled: true })
@@ -174,7 +174,12 @@ const VersionModal = ({ componentId }: { componentId: string }) => {
     if (versionInfo.isLatest || versionInfo.isUnknown) {
       void checkUpdate()
     } else if (versionInfo.status == 'downloaded') {
-      void updateApp()
+      /* 用户手动再点「安装」：包已经校验过了，只调起安装。
+         失败（例如没授「安装未知应用」）就提示一句，状态仍是 downloaded，
+         再点一次还能试，不会重下 14MB。 */
+      updateApp().catch(() => {
+        toast(t('version_tip_install_failed'))
+      })
     } else if (versionInfo.status == 'idle' || versionInfo.status == 'error') {
       downloadUpdate()
     }

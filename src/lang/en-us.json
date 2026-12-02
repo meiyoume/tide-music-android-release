@@ -517,6 +517,7 @@
   "version_tip_checking": "Checking for updates...⏳",
   "version_tip_downloaded": "The apk has been downloaded.",
   "version_tip_failed": "Download failed after trying all sources. Tap Retry, or use the link below to download in a browser.",
+  "version_tip_install_failed": "The package downloaded but the system installer didn't open. Tap Install again, or retry from Settings → Software update.",
   "version_tip_latest": "The app is up to date, please enjoy it~🥂",
   "version_tip_min": "The download has been switched to background. You can navigate to \"Settings → Update\" to re-open this pop-up window.",
   "version_tip_unknown": "Failed to get the latest version information. Recommended to manually go to the project address to check for a new version.",

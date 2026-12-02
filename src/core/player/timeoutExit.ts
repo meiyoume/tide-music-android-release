@@ -8,7 +8,11 @@ type Hook = (time: number, isPlayedStop: boolean) => void
 
 const timeoutTools = {
   bgTimeout: null as number | null,
-  timeout: null as NodeJS.Timer | null,
+  /* RN 里 setInterval 的返回类型由 @types/node 决定（工程 types 里同时装了
+     react-native 和 node），新版 @types/node 把它推成 NodeJS.Timeout，与
+     clearInterval 的入参（number | Timeout）在重载里对不上。这里统一收成
+     平台无关的计时器句柄，既不改运行时行为，也不用 any。 */
+  timeout: null as ReturnType<typeof setInterval> | null,
   startTime: 0,
   time: -1,
   timeHooks: [] as Hook[],

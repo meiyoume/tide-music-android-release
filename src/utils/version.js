@@ -2,6 +2,7 @@ import { downloadFile, stopDownload, temporaryDirectoryPath, hash, stat, unlink 
 import { installApk } from '@/utils/nativeModules/utils'
 import { APP_PROVIDER_NAME } from '@/config/constant'
 import { Linking, NativeModules } from 'react-native'
+import { verifyManifestSignature } from '@/utils/manifestSig'
 
 /**
  * 应用内更新：一切由**可配置的 manifest** 驱动（2026-11-18，照搬新闻配音重构那套）。
@@ -112,13 +113,29 @@ const fetchManifest = async() => {
       return { url, err }
     }
   }))
-  const valid = results.filter(r => r.data && typeof r.data === 'object' && r.data.version)
+  /* 先过结构检查，再过签名检查。
+   *
+   * 顺序很重要：签名检查放在「取版本号最高」**之前**。否则一个被劫持的代理
+   * 返回「9.9.9 + 配套恶意 apk + 对应 sha256」，会先靠版本号赢下排序，再去
+   * 验签就已经晚了（客户端已经决定用它的下载地址）。 */
+  const shaped = results.filter(r => r.data && typeof r.data === 'object' && r.data.version)
+  const valid = []
+  for (const r of shaped) {
+    if (verifyManifestSignature(r.data)) {
+      valid.push(r)
+    } else {
+      console.log('[update] manifest 验签失败，已丢弃：' + r.url)
+    }
+  }
   if (!valid.length) {
-    throw results.find(r => r.err)?.err ?? new Error('manifest 全部源失败')
+    /* 所有源都没签名/签名不对：抛错让上层回退 Releases API。
+       发版忘了签名时老用户还能更新（降级可用），而不是彻底卡住。 */
+    throw results.find(r => r.err)?.err
+      ?? new Error(shaped.length ? 'manifest 全部验签失败' : 'manifest 全部源失败')
   }
   // 取版本号最高的一份：防止某个 CDN 还缓存着旧 manifest
   valid.sort((a, b) => cmpVersion(b.data.version, a.data.version))
-  console.log('[update] manifest 命中：', valid[0].url, valid[0].data.version, `(${valid.length}/${urls.length} 源可用)`)
+  console.log('[update] manifest 命中：', valid[0].url, valid[0].data.version, `(${valid.length}/${urls.length} 源通过验签)`)
   manifestCache = valid[0].data
   manifestCacheAt = Date.now()
   return manifestCache
@@ -192,6 +209,10 @@ const buildCandidateUrls = (apkConfig, version, wantPad) => {
  * 国内到 GitHub 官方可能只有 100KB/s，而某个 ghproxy 反而有 1MB/s，
  * 顺序试的话用户就卡在第一个慢源上（真机实测过 158KB/s 下 14MB 要多分钟）。
  * 测够 probeBytes 或到 probeMs 就停，取 bytes/elapsed 当速度。
+ *
+ * 2026-12-02：**必须验状态码**。ghproxy 一类的源在 404/502 时也会吐一坨 HTML
+ * 错误页，只要字节往下走就会被测成「最快」，然后正式下载拿到 HTML 去 installApk。
+ * 只接受 200 / 206；其它一律 0 分。
  */
 const probeSpeed = (url, probeBytes = 300 * 1024, probeMs = 5000, index = 0) => new Promise((resolve) => {
   // 每个源独立文件：并发写同一个路径会互相覆盖，测速就不准了
@@ -200,11 +221,19 @@ const probeSpeed = (url, probeBytes = 300 * 1024, probeMs = 5000, index = 0) => 
   let startedAt = 0
   let bytes = 0
   let settled = false
+  let badStatus = 0
   const finish = () => {
     if (settled) return
     settled = true
     clearTimeout(timer)
     try { if (jobId != null) stopDownload(jobId) } catch { /* ignore */ }
+    /* 探针文件一律清掉：并发测速会攒下 4 个 128KB 的临时文件，
+       不删的话每次点更新都在缓存目录里积一份垃圾 */
+    unlink(probePath).catch(() => {})
+    if (badStatus) {
+      resolve(0)
+      return
+    }
     const elapsed = Date.now() - startedAt
     resolve(startedAt && elapsed > 0 ? bytes / elapsed * 1000 : 0)
   }
@@ -216,9 +245,15 @@ const probeSpeed = (url, probeBytes = 300 * 1024, probeMs = 5000, index = 0) => 
       progressInterval: 200,
       connectionTimeout: 8000,
       readTimeout: 10000,
-      begin() { startedAt = Date.now() },
+      begin({ statusCode }) {
+        /* 404/502 的 HTML 错误页也会「下得很快」，必须当场否掉 */
+        if (statusCode !== 200 && statusCode !== 206) badStatus = statusCode || -1
+        startedAt = Date.now()
+        if (badStatus) finish()
+      },
       progress({ bytesWritten }) {
         bytes = bytesWritten
+        if (badStatus) return
         if (bytes >= probeBytes) finish()
       },
     })
@@ -230,41 +265,124 @@ const probeSpeed = (url, probeBytes = 300 * 1024, probeMs = 5000, index = 0) => 
   dl.promise.catch(() => {}).then(finish)
 })
 
-/** 下载单个源，落盘后校验 size + sha256 */
-const downloadOne = (url, savePath, expected, onDownload) => new Promise((resolve, reject) => {
-  /* 停滞看门狗：某个镜像连上了却几乎不走字节（实测 gh-proxy 会掉到 5KB/s），
-     与其让用户盯着 0% 等十几分钟，不如 15 秒没进展就掐掉换下一个源。 */
-  let lastAt = Date.now()
+/**
+ * 下载单个源，落盘后校验 size + sha256。
+ *
+ * 看门狗（2026-12-02 重做）：原来的「15 秒字节没涨就掐」有两个漏：
+ *   a. 只懂「完全不动」，不懂「动得极慢」—— 实测 gh-proxy 稳定 5~10KB/s，
+ *      字节一直在涨，14MB 要下二十多分钟，用户以为卡死；
+ *   b. 掐掉以后依赖 stopDownload 触发 dl.promise 结束，某些机型不触发，
+ *      整个下载就永久挂在那里。
+ * 现在分两阶段，**看门狗自己 reject**，不指望底层回调：
+ *   阶段 A 首字节：12 秒还没开始下 → 掐掉。
+ *   阶段 B 传输中：
+ *     · 距上次字节增长 > 12 秒（有备用源）/ 25 秒（最后一个源）→ 掐掉；
+ *     · 有备用源时，首字节之后 15 秒起算最近 15 秒滑动窗口均速，
+ *       < 35KB/s 就掐掉换源（最后一个源不掐，慢也让它下完）。
+ * 另外 begin 里校验 HTTP 状态码：非 2xx 直接 reject，绝不能把 HTML 错误页
+ * 当安装包交给 installApk（回退路径没有 sha256，只能靠这个兜）。
+ */
+const downloadOne = (url, savePath, expected, onDownload, opts = {}) => new Promise((resolve, reject) => {
+  const hasFallback = !!opts.hasFallback
+  const STALL_MS = hasFallback ? 12000 : 25000
+  const SLOW_AFTER_MS = 15000
+  const SLOW_WINDOW_MS = 15000
+  const SLOW_MIN_BPS = 35 * 1024
+
+  let settled = false
   let jobId = null
-  const watchdog = setInterval(() => {
-    if (Date.now() - lastAt < 15000) return
-    clearInterval(watchdog)
-    console.log('[update] 15 秒无进展，换源：', url.slice(0, 60))
+  let startedAt = Date.now()
+  let firstByteAt = 0
+  let lastGrowAt = Date.now()
+  let lastBytes = 0
+  /** 采样点：{ at, bytes }，只留最近 SLOW_WINDOW_MS + 一点余量 */
+  const samples = []
+  let watchdog = null
+
+  const cleanup = () => {
+    if (watchdog) { clearInterval(watchdog); watchdog = null }
     try { if (jobId != null) stopDownload(jobId) } catch { /* ignore */ }
+  }
+  const fail = (msg) => {
+    if (settled) return
+    settled = true
+    cleanup()
+    reject(new Error(msg))
+  }
+  const succeed = () => {
+    if (settled) return
+    settled = true
+    cleanup()
+    resolve()
+  }
+
+  watchdog = setInterval(() => {
+    if (settled) return
+    const now = Date.now()
+    /* 阶段 A：还没收到任何字节 */
+    if (!firstByteAt) {
+      if (now - startedAt > 12000) fail('连接下载源超时')
+      return
+    }
+    /* 阶段 B：字节停滞 */
+    if (now - lastGrowAt > STALL_MS) {
+      fail(hasFallback ? '下载停滞，切换下一个源' : '下载停滞')
+      return
+    }
+    /* 阶段 B：滑动窗口均速（只在有备用源时掐） */
+    if (!hasFallback || now - firstByteAt < SLOW_AFTER_MS) return
+    const from = now - SLOW_WINDOW_MS
+    let baseIdx = -1
+    for (let i = samples.length - 1; i >= 0; i--) {
+      if (samples[i].at <= from) { baseIdx = i; break }
+    }
+    if (baseIdx < 0) return
+    const span = now - samples[baseIdx].at
+    if (span < SLOW_WINDOW_MS * 0.8) return // 窗口样本还不够
+    const delta = lastBytes - samples[baseIdx].bytes
+    const bps = span > 0 ? delta / span * 1000 : 0
+    if (bps < SLOW_MIN_BPS) {
+      fail('下载源过慢，切换下一个源（' + Math.round(bps / 1024) + 'KB/s）')
+    }
   }, 3000)
+
   let dl
   try {
     dl = downloadFile(url, savePath, {
       progressInterval: 500,
       connectionTimeout: 10000,
       readTimeout: 20000,
-      begin({ contentLength }) {
-        lastAt = Date.now()
+      begin({ statusCode, contentLength }) {
+        startedAt = Date.now()
+        lastGrowAt = startedAt
+        samples.push({ at: startedAt, bytes: 0 })
+        if (!(statusCode >= 200 && statusCode < 300)) {
+          fail('下载源返回 HTTP ' + statusCode)
+          return
+        }
         onDownload(contentLength, 0)
       },
       progress({ contentLength, bytesWritten }) {
-        lastAt = Date.now()
+        const now = Date.now()
+        if (!firstByteAt && bytesWritten > 0) firstByteAt = now
+        if (bytesWritten > lastBytes) {
+          lastBytes = bytesWritten
+          lastGrowAt = now
+          samples.push({ at: now, bytes: bytesWritten })
+          const cut = now - SLOW_WINDOW_MS * 2
+          while (samples.length > 2 && samples[0].at < cut) samples.shift()
+        }
         onDownload(contentLength, bytesWritten)
       },
     })
   } catch (err) {
-    clearInterval(watchdog)
-    reject(err)
+    fail(err?.message ?? String(err))
     return
   }
   jobId = dl.jobId
   downloadJobId = jobId
   dl.promise.then(async() => {
+    if (settled) return
     const st = await stat(savePath)
     if (!st?.isFile || !st.size) throw new Error('下载文件为空')
     if (expected.size && st.size !== expected.size) {
@@ -276,13 +394,47 @@ const downloadOne = (url, savePath, expected, onDownload) => new Promise((resolv
         throw new Error('校验失败：内容与官方发布不一致，已丢弃')
       }
     }
-    resolve()
-  }).catch(reject).finally(() => { clearInterval(watchdog) })
+    succeed()
+  }).catch(err => fail(err?.message ?? String(err)))
 })
 
 let downloadJobId = null
-const noop = () => {}
+/* 默认进度回调。参数必须声明出来：TS 会按它推断 downloadNewVersion 的签名，
+   写成 () => {} 的话调用方传 (total, current) => void 会报
+   "Target signature provides too few arguments"（core/version.ts:77）。
+   实现体留空即可 —— 未使用参数由 eslint 的 args:none 规则放行。 */
+const noop = (total, current) => {}
 let apkSavePath
+
+/**
+ * 坏源冷却表：url → 解冻时间戳。
+ *
+ * 只在内存里（进程重启就清空）—— 这不影响正确性，只是「本次会话别再浪费
+ * 15 秒去试那个已知会卡死的源」。冷却中的源**压到队尾而不是删掉**：
+ * 万一所有源都进了冷却，还能靠它们兜底。
+ */
+const BAD_SOURCE_COOLDOWN_MS = 30 * 60 * 1000
+const badSources = new Map()
+const markBadSource = (url) => { badSources.set(url, Date.now() + BAD_SOURCE_COOLDOWN_MS) }
+const isBadSource = (url) => {
+  const until = badSources.get(url)
+  if (!until) return false
+  if (Date.now() > until) { badSources.delete(url); return false }
+  return true
+}
+
+/** 校验本地已有的包是否可用：size / sha256 至少要有一项，且每一项都要过 */
+const verifyLocalApk = async(savePath, expected) => {
+  if (!expected.size && !expected.sha256) return false // 回退路径无校验依据：不复用
+  const st = await stat(savePath).catch(() => null)
+  if (!st?.isFile || !st.size) return false
+  if (expected.size && st.size !== expected.size) return false
+  if (expected.sha256) {
+    const actual = String(await hash(savePath, 'sha256') ?? '').toLowerCase()
+    if (actual !== expected.sha256.toLowerCase()) return false
+  }
+  return true
+}
 
 export const downloadNewVersion = async(version, onDownload = noop) => {
   const target = stripV(version)
@@ -292,7 +444,13 @@ export const downloadNewVersion = async(version, onDownload = noop) => {
   let apkConfig = null
   try {
     const m = await fetchManifest()
-    apkConfig = m?.apk?.[wantPad ? 'tablet' : 'phone'] ?? null
+    /* manifest 里的版本必须就是我们要下的那个：过期缓存/某个 CDN 落后一版时，
+       会出现「URL 是 1.9.41、sha256 是 1.9.42」这种错配，下载必然校验失败。 */
+    if (m && stripV(m.version) === target) {
+      apkConfig = m?.apk?.[wantPad ? 'tablet' : 'phone'] ?? null
+    } else if (m) {
+      console.log('[update] manifest 版本与目标不一致，忽略其 apk 配置：', m.version, '≠', target)
+    }
   } catch { /* 回退到 buildCandidateUrls 里的 GitHub 规则 */ }
 
   const expected = {
@@ -302,6 +460,15 @@ export const downloadNewVersion = async(version, onDownload = noop) => {
   const urls = buildCandidateUrls(apkConfig, target, wantPad)
   const savePath = temporaryDirectoryPath + (wantPad ? '/tide-music-pad.apk' : '/tide-music.apk')
 
+  /* 本地已有完整校验过的包（上次下完但没装上/装到一半退出）：直接复用，
+     省一次 14MB 流量和几分钟等待。 */
+  if (await verifyLocalApk(savePath, expected)) {
+    console.log('[update] 本地已有校验通过的安装包，跳过下载')
+    apkSavePath = savePath
+    onDownload(expected.size || 0, expected.size || 0)
+    return
+  }
+
   // 测速择优：并发给每个源下一个 128KB 探针，按速度从快到慢排。
   // 只有一个源就别浪费时间探；某个源探测返回 0 速度（不可达）会排到最后。
   // 为什么是 2.5 秒：探针只是给源排序，5 秒会让「点更新后到第一字节」多等一倍，
@@ -309,22 +476,40 @@ export const downloadNewVersion = async(version, onDownload = noop) => {
   let ordered = urls
   if (urls.length > 1) {
     const scored = await Promise.all(urls.map(async(url, index) => ({ url, speed: await probeSpeed(url, 128 * 1024, 2500, index) })))
-    ordered = scored.sort((a, b) => b.speed - a.speed).map(x => x.url)
-    console.log('[update] 源测速：', scored.map(x => `${x.speed ? Math.round(x.speed / 1024) + 'KB/s' : '不可达'} ${x.url.slice(0, 60)}`).join(' | '))
+    /* 冷却中的源压到队尾兜底：先按「是否冷却」分组，组内再按速度排。
+       不直接删——万一全部冷却了还得靠它们。 */
+    ordered = scored
+      .sort((a, b) => {
+        const ca = isBadSource(a.url) ? 1 : 0
+        const cb = isBadSource(b.url) ? 1 : 0
+        if (ca !== cb) return ca - cb
+        return b.speed - a.speed
+      })
+      .map(x => x.url)
+    console.log('[update] 源测速：', scored.map(x =>
+      `${x.speed ? Math.round(x.speed / 1024) + 'KB/s' : '不可达'}${isBadSource(x.url) ? '(冷却)' : ''} ${x.url.slice(0, 60)}`,
+    ).join(' | '))
   }
 
   let lastErr = null
-  for (const url of ordered) {
+  for (let i = 0; i < ordered.length; i++) {
+    const url = ordered[i]
+    const hasFallback = i < ordered.length - 1
     try {
       try { await unlink(savePath) } catch { /* 残文件，忽略 */ }
-      await downloadOne(url, savePath, expected, onDownload)
+      await downloadOne(url, savePath, expected, onDownload, { hasFallback })
       apkSavePath = savePath
-      return updateApp()
+      /* 只负责下载 + 校验；调起安装由调用方（core/version.ts）单独做，
+         这样「没授安装权限/用户取消安装」不会被当成下载失败而重下整包。 */
+      return
     } catch (err) {
       lastErr = err
+      markBadSource(url)
       console.log('[update] 下载失败，换下一个源：', url, err?.message ?? err)
       try { stopDownload(downloadJobId) } catch { /* ignore */ }
       try { await unlink(savePath) } catch { /* ignore */ }
+      /* 切源时把弹窗进度打回「正在连接下载源」，否则会停在上一个失败源的百分比 */
+      if (hasFallback) onDownload(0, 0)
     }
   }
   throw lastErr ?? new Error('所有下载源均失败')

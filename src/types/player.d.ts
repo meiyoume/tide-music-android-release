@@ -30,8 +30,14 @@ declare global {
         musicInfo: PlayMusic
         /**
           * 当前播放歌曲的列表 id
+          *
+          * 可以是 null：「稍后播放」这个虚拟列表的 id 就是 null
+          * （见 config/constant.ts 的 LIST_IDS.PLAY_LATER），从 MyList 里
+          * 直接丢进稍后播放的歌也会带着来源列表的 null。原声明写成 string，
+          * 但 store/player/action.ts 的 addTempPlayList 收到的就是
+          * TempPlayListItem（listId: string | null），两处本来就不一致。
           */
-        listId: string
+        listId: string | null
         /**
           * 是否属于 “稍后播放”
           */

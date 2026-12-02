@@ -9,9 +9,14 @@ Checks (each one is a thing that silently went wrong before):
   - the APK's versionName matches package.json
   - SHA256 + size for the record
 
-⚠️ 2026-11-18 起 assets/tide 里的 JS/CSS 是**压缩过**的（tools/sync-tide-assets.mjs
-顺手压缩），所以不能拿它跟 music-ui-mobile 的源码逐字节比 —— 要跟 sync 的产物
+⚠️ 2026-11-18 起 assets/tide 里的 JS/CSS 是**压缩过**的（压缩逻辑在
+tools/_ui-assets-lib.mjs，由 tools/sync-ui-assets.mjs 调用），所以不能拿它跟
+music-ui-mobile 的源码逐字节比 —— 要跟 sync 的产物
 （android/app/src/main/assets/tide/）比。源码是否更新过，改用 mtime 判断。
+
+⚠️ v1.9.43 起更严格的四道门禁在 **tools/verify-release-apk.mjs**（bundle 版本号 /
+UI 资产逐文件哈希 / 测试脚本残留 / packageName+versionName）。本脚本只做交付前
+的快速自检，作为它之前的一道便宜筛子；两者都跑一遍最稳。
 
 Usage: python tools/deliver-arm64.py 1.9.12 [harmony|tablet]
 
@@ -119,7 +124,7 @@ if not NEED_ASSETS.issubset(assets):
 if not bundle:
     problems.append('没有 index.android.bundle')
 if stale:
-    problems.append(f'界面资源不是最新（先跑 node tools/sync-tide-assets.mjs 再重新打包）：{stale}')
+    problems.append(f'界面资源不是最新（先跑 node tools/sync-ui-assets.mjs 再重新打包）：{stale}')
 if old_assets:
     problems.append(f'构建输入比界面源码旧（改了界面没 sync，交出去还是旧界面）：{old_assets}')
 if ver_name and ver_name != version:

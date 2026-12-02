@@ -92,6 +92,10 @@ def reactNativeArchitectures() {
 }
 
 // Get version number
+// 单一事实源：version / versionCode 全部来自根 package.json，build.gradle 不再有第二份。
+// （src/config/globalData.ts、src/store/version/state.ts、src/tide/bridge.ts 也直接
+//  import 这份 package.json 的 version，所以「APK 的 versionName」与「JS 里读到的
+//  app 版本」天然一致，不存在两处各写一遍再漂掉的可能。）
 def getNpmPackageJson() {
     def inputFile = new File(rootProject.projectDir.parentFile, "package.json")
     def packageJson = new JsonSlurper().parseText(inputFile.text)
@@ -101,6 +105,14 @@ def npmPackageJson = getNpmPackageJson()
 def verCode = npmPackageJson["versionCode"]
 def verName = npmPackageJson["version"]
 def applicationName = npmPackageJson["name"]
+
+// 缺版本号就别让 Gradle 静默编出一个 "null" 版的包
+if (verName == null || !(verName ==~ /^\d+\.\d+\.\d+$/)) {
+    throw new GradleException("package.json 的 version 不是 x.y.z 形式：${verName}")
+}
+if (verCode == null || !(verCode instanceof Number)) {
+    throw new GradleException("package.json 缺少数字型 versionCode：${verCode}")
+}
 
 // 平板版：打包时加 `-Ptablet` 打开。
 // 同一份源码、同一套 Web UI（界面自己在 ≥900px 断点切成侧栏 + 双栏播放页），
@@ -240,9 +252,51 @@ apply from: file("../../node_modules/@react-native-community/cli-platform-androi
  * createBundle*JsAndAssets 任务**不把 package.json 当成输入**：只改 version 再打包会
  * 复用上一次的 JS bundle，APK 里 process.versions.app 还是旧版本 —— 应用会永远提示
  * 「发现新版本」，而那个新版本就是它自己（实测 1.9.41 的 APK 里 bundle 还写着 1.9.39）。
- * 把 package.json 显式声明成 bundle 任务的输入，版本一变就重新打包。
+ *
+ * 所以除了 package.json，凡是「会改变 bundle 产物、但不在默认 inputs 里」的文件
+ * 都要显式声明（默认 inputs 只扫 src 下的 js/jsx/ts/tsx）：
+ *   · package.json   —— 版本号（上面那个事故）
+ *   · package-lock.json —— 依赖换了版本（同一段源码编出的字节可能不同）
+ *   · babel.config.js / metro.config.js —— 转译与打包规则
+ *   · src/resources/fonts/selection.json —— Icon.tsx 直接 import 的图标映射
+ *   · src/lang/*.json —— 三份语言包，也是直接 import 的
+ *
+ * 任何一项变了就重新打包，杜绝「缓存复用打出假包」。
  */
+def bundleExtraInputs = [
+        file("../../package.json"),
+        file("../../package-lock.json"),
+        file("../../babel.config.js"),
+        file("../../metro.config.js"),
+        file("../../src/resources/fonts/selection.json"),
+        file("../../src/lang/zh-cn.json"),
+        file("../../src/lang/zh-tw.json"),
+        file("../../src/lang/en-us.json"),
+]
+
 tasks.matching { it.name.startsWith('createBundle') && it.name.endsWith('JsAndAssets') }.configureEach { t ->
-    t.inputs.file(file("../../package.json"))
+    // 只对 **Release** 加东西：debug 变体本来就不注册这个任务（RN 插件里
+    // `if (!isDebuggableVariant)` 才创建），所以这里天然只命中 Release，
+    // 不会拖慢 Debug 热开发。
+    t.inputs.files(bundleExtraInputs.findAll { it.exists() })
+
+    /* RN 0.73 的 BundleHermesCTask 在拼命令行时**已经无条件带了 --reset-cache**，
+       所以这里不再重复追加（重复的 flag 会被 RN CLI 当成未定义选项报错）。
+       这段只做一件事：把它变成可断言的显式契约 —— 万一将来升 RN 版本把那个
+       默认值去掉，这个判断会立刻失败，而不是让假包悄悄流出去。
+       （verify-release-apk.mjs 的 bundle 版本门禁是最后一道兜底。）
+
+       用类名字符串比对而不是 `instanceof com.facebook.react.tasks.BundleHermesCTask`：
+       后者要求该类在配置阶段就可加载，某些 Gradle/插件组合下会在配置期直接抛
+       ClassNotFound，把整个 build 解析搞坏。字符串比对零风险。
+
+       ⚠️ 必须用 contains 而不是 endsWith：Gradle 会给任务类加装饰子类，实际类名是
+       `com.facebook.react.tasks.BundleHermesCTask_Decorated`（真打包时踩到过，
+       用 endsWith 会把每一版都直接判死；而 `gradlew projects` 不复现，因为那时
+       任务还没被创建）。
+       ⚠️ 是 Groovy 不是 JS：这里没有 `String.includes()`（那是 JS 的），用 `contains()`。 */
+    if (!t.class.name.contains('BundleHermesCTask')) {
+        throw new GradleException("bundle 任务类型变了（${t.class.name}），请复核 --reset-cache 是否仍由插件提供")
+    }
 }
 

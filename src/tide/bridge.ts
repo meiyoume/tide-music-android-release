@@ -394,6 +394,8 @@ export interface TideBridge {
   handle: (cmd: string, args: any) => Promise<any>
   /** 订阅内核事件；返回值用于解绑 */
   subscribe: (emit: (event: string, payload: any) => void) => () => void
+  /** 当前播放态快照（界面 init 之后由壳层补发一次，见 TideShell） */
+  snapshot: () => any
 }
 
 export function createTideBridge(): TideBridge {
@@ -402,6 +404,17 @@ export function createTideBridge(): TideBridge {
   let seq = 0
   /** 界面订阅进来的推送口；后台任务（榜单封面）补齐数据后用它通知界面 */
   let emitRef: ((event: string, payload: any) => void) | null = null
+  /**
+   * seek 静默期：seekTo() 是异步的，从发起到内核真正更新位置之间（实测几十~几百 ms）
+   * 还会有一两次「旧位置」的进度回报。这段时间里 playerSnapshot/progress 都改用目标值，
+   * 免得界面刚被拖到 3:20 又被推回 1:05 再跳回来。
+   * 用 until 时间戳而不是布尔：即使 seekTo 一直不 resolve 也会自己过期。
+   */
+  let seekGuardUntil = 0
+  let seekGuardPos = 0
+  const SEEK_GUARD_MS = 350
+  /** seek 命令的内部兜底：seekTo 长时间不 resolve 时别让界面等到桥超时（20s） */
+  const SEEK_INNER_TIMEOUT_MS = 4000
 
   function mint(entry: TokenEntry): string {
     const tk = 't' + (++seq)
@@ -794,13 +807,19 @@ export function createTideBridge(): TideBridge {
   function playerSnapshot() {
     const cur: any = playerState.playMusicInfo.musicInfo
     const love = (getListMusicSync(LIST_IDS.LOVE) ?? []) as any[]
+    /* seek 静默期内报目标位置：内核还没跟上，报旧值会让界面被旧包拉回去 */
+    const rawPos = playerState.progress.nowPlayTime ?? 0
+    const guarding = Date.now() < seekGuardUntil
     return {
       song: cur ? toSong({ ...cur, source: cur.source ?? '' }) : null,
       isPlay: playerState.isPlay,
-      position: playerState.progress.nowPlayTime ?? 0,
+      position: guarding ? seekGuardPos : rawPos,
       duration: playerState.progress.maxPlayTime ?? 0,
       mode: PLAY_MODE_TO_UI[settingState.setting['player.togglePlayMethod']] ?? 0,
       liked: cur ? love.some(m => m.id === cur.id) : false,
+      /* 倍速：界面预测进度要按倍速走（2x 时 4 秒缓冲 = 8 秒位置）。
+         内核设置项 player.playbackRate，默认 1。 */
+      rate: Number(settingState.setting['player.playbackRate']) || 1,
     }
   }
 
@@ -1389,7 +1408,10 @@ export function createTideBridge(): TideBridge {
       return { history: list ?? [] }
     },
     async clearHistory() {
-      await clearHistoryList().catch(() => {})
+      /* clearHistoryList 是同步函数、返回 void（见 core/search/search.ts）。
+         原来写 `.catch(() => {})` 会在运行时抛 TypeError —— 也就是「清空搜索历史」
+         点了必然失败、还报在 UI 的错误日志里。 */
+      clearHistoryList()
       return { ok: true }
     },
 
@@ -1435,9 +1457,9 @@ export function createTideBridge(): TideBridge {
 
       if (entry.kind === 'board') {
         // 复用底座的动作：它会 setTempList 当前页并 playList，随后补齐完整列表
-        await playBoard(entry.id!, entry.raw, index)
+        await playBoard(entry.id!, entry.raw as LX.Music.MusicInfoOnline[], index)
       } else if (entry.kind === 'songlist') {
-        await playPlaylist(entry.id!, entry.source!, entry.raw, index)
+        await playPlaylist(entry.id!, entry.source!, entry.raw as LX.Music.MusicInfoOnline[], index)
       } else {
         const listId = `tide_${Date.now()}`
         await setTempList(listId, entry.raw as LX.Music.MusicInfoOnline[])
@@ -1451,8 +1473,30 @@ export function createTideBridge(): TideBridge {
     async prev() { void playPrev(); return { ok: true } },
     async seek(args) {
       const sec = Number(args?.sec ?? 0)
-      if (Number.isFinite(sec)) void setCurrentTime(Math.max(0, sec))
-      return { ok: true }
+      if (!Number.isFinite(sec)) return { ok: false }
+      const target = Math.max(0, sec)
+      /* 先立静默期：seekTo 的异步过程里内核仍会回报旧位置 */
+      seekGuardPos = target
+      seekGuardUntil = Date.now() + SEEK_GUARD_MS
+      /* await 而不是 void：以前吞掉异常，seekTo 失败时界面毫无所知
+         （预测窗口要等满 15 秒兜底才放开）。失败让 catch 走桥回给界面。 */
+      try {
+        /* 内部 4 秒兜底：个别机型/远程音源上 seekTo 会长时间不 resolve，
+           让界面那条命令干等到 20 秒桥超时（界面会闪一下回真实位置）。
+           超时不算失败 —— 位置通常已经生效，只是回调晚了。 */
+        const done = await Promise.race([
+          setCurrentTime(target).then(() => true),
+          new Promise<boolean>(resolve => setTimeout(() => resolve(false), SEEK_INNER_TIMEOUT_MS)),
+        ])
+        /* seekTo 完成说明位置已经生效，静默期可以保留一点点余量给"最后一包旧进度" */
+        seekGuardUntil = Math.max(seekGuardUntil, Date.now() + 120)
+        return done ? { ok: true } : { ok: true, timedOut: true }
+      } catch (err) {
+        /* seekTo 真失败：立刻放掉静默期，否则它会盖住真实错误位置，
+           界面还以为自己在目标位置。 */
+        seekGuardUntil = 0
+        throw err
+      }
     },
     async setMode(args) {
       const m = Number(args?.mode ?? 0)
@@ -1603,9 +1647,12 @@ export function createTideBridge(): TideBridge {
       // 限流到 4 次/秒：再密对界面也没意义，只会让 WebView 忙
       if (now - lastProgressAt < 250) return
       lastProgressAt = now
+      const guarding = now < seekGuardUntil
       emit('progress', {
-        position: playerState.progress.nowPlayTime ?? 0,
+        position: guarding ? seekGuardPos : (playerState.progress.nowPlayTime ?? 0),
         duration: playerState.progress.maxPlayTime ?? 0,
+        /* 倍速也随进度带一份：改倍速不一定触发 player 事件，靠它兜住 */
+        rate: Number(settingState.setting['player.playbackRate']) || 1,
       })
     }
 
@@ -1642,5 +1689,6 @@ export function createTideBridge(): TideBridge {
       return fn(args)
     },
     subscribe,
+    snapshot: playerSnapshot,
   }
 }

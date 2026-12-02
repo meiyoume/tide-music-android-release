@@ -1,7 +1,11 @@
 {
-  "version": "1.9.42",
-  "notes": "## 潮汐音乐 1.9.42\n\n修「点更新后像没反应、不下载」。原因：点更新后先并发给 4 个源做 300KB 测速（最多 5 秒），这期间弹窗显示 0 B/0 B；加上国内到 GitHub 线路只有几十 KB/s，容易以为卡死。\n\n这版：连接阶段显示「正在连接下载源，请稍候（约 3~10 秒）」；测速改 128KB/2.5 秒；新增停滞看门狗（15 秒无进展自动换源）。下载完仍校验大小与 SHA-256。\n",
+  "version": "1.9.43",
+  "notes": "## 潮汐音乐 1.9.43",
   "history": [
+    {
+      "version": "1.9.42",
+      "notes": "## 潮汐音乐 1.9.42\n\n修「点更新后像没反应、不下载」。原因：点更新后先并发给 4 个源做 300KB 测速（最多 5 秒），这期间弹窗显示 0 B/0 B；加上国内到 GitHub 线路只有几十 KB/s，容易以为卡死。\n\n这版：连接阶段显示「正在连接下载源，请稍候（约 3~10 秒）」；测速改 128KB/2.5 秒；新增停滞看门狗（15 秒无进展自动换源）。下载完仍校验大小与 SHA-256。\n"
+    },
     {
       "version": "1.9.41",
       "notes": "进度条点击回弹的正式修复（删除诊断面板）。"
@@ -17,32 +21,29 @@
     {
       "version": "1.9.38",
       "notes": "进度条 seek 乱序旧包保护。"
-    },
-    {
-      "version": "1.9.37",
-      "notes": "修进度条「崩回去又崩回来」第一版。"
     }
   ],
   "apk": {
     "phone": {
-      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.42/TideMusic-v1.9.42-arm64.apk",
+      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-v1.9.43-arm64.apk",
       "mirrors": [
-        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.42/TideMusic-v1.9.42-arm64.apk",
-        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.42/TideMusic-v1.9.42-arm64.apk",
-        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.42/TideMusic-v1.9.42-arm64.apk"
+        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-v1.9.43-arm64.apk",
+        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-v1.9.43-arm64.apk",
+        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-v1.9.43-arm64.apk"
       ],
-      "sha256": "055b8b511204774ef86fa0e11a0645e48ceb3cc5e5dee73575fcc61518d587ed",
-      "size": 15014752
+      "sha256": "fd01ef1998b370cff00c85f2fce79d84481428b4ba61e1c9f20a953c782d29a6",
+      "size": 15040487
     },
     "tablet": {
-      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.42/TideMusic-Pad-v1.9.42-arm64.apk",
+      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-Pad-v1.9.43-arm64.apk",
       "mirrors": [
-        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.42/TideMusic-Pad-v1.9.42-arm64.apk",
-        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.42/TideMusic-Pad-v1.9.42-arm64.apk",
-        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.42/TideMusic-Pad-v1.9.42-arm64.apk"
+        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-Pad-v1.9.43-arm64.apk",
+        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-Pad-v1.9.43-arm64.apk",
+        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-Pad-v1.9.43-arm64.apk"
       ],
-      "sha256": "f890d08e24f492b1ab1a5768c21ce806fe6133d9fc8464a5bb29a3a4f9d1fa62",
-      "size": 15014783
+      "sha256": "38b035a134a8eb32fb3c6482ef61b11519fe17f5b5212c4b44447dbaf587e1c6",
+      "size": 15040502
     }
-  }
+  },
+  "sig": "DWlDg8jxW3cl9Kfky8Jadqa0RkXN1I8u2wEg+LM0sMxRhIxMNXrFUfHdovDG+Z0RYOf3m+NgWG2hAqvyj8OFBA=="
 }

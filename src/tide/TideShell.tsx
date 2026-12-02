@@ -12,13 +12,32 @@
  * 「交还给系统」（= 退出应用）。不这么做的话，在设置子页按返回会直接退出 App。
  */
 import { useCallback, useEffect, useMemo, useRef } from 'react'
-import { View, BackHandler, Platform } from 'react-native'
+import { View, BackHandler, Platform, Linking } from 'react-native'
 import { WebView, type WebViewMessageEvent } from 'react-native-webview'
 import { createTideBridge } from './bridge'
 import { getTideBootBackground } from './bootBg'
 import { useStatusbarHeight } from '@/store/common/hook'
 
 const ASSET_URI = 'file:///android_asset/tide/index.html'
+/** 界面资源的前缀：只允许这个目录下的 file:// 在 WebView 内加载 */
+const ASSET_PREFIX = 'file:///android_asset/tide/'
+
+/** 放行规则：见下面 onShouldStartLoadWithRequest 的注释 */
+export const isInternalUrl = (url: string) => {
+  const u = String(url || '')
+  if (!u) return true
+  /* 只放行 about:blank：首帧空跳转要它，其它 about:* 没有在我们界面里出现的理由 */
+  if (u === 'about:blank') return true
+  /* 我们自己的界面资源（含 #hash 路由、带查询串）。
+     额外拦路径穿越：`tide/../other.html` 和 `%2e%2e` 编码版都算越界 ——
+     file:// 下 .. 能爬到 assets 之外，那正是我们不能放行的区域。 */
+  if (u.startsWith(ASSET_PREFIX)) {
+    const rest = u.slice(ASSET_PREFIX.length).toLowerCase()
+    if (rest.includes('..') || rest.includes('%2e') || rest.includes('%2f')) return false
+    return true
+  }
+  return false
+}
 
 /** 打开 WebView 调试（chrome://inspect）。排查界面问题时临时改 true 再打包。 */
 const DEBUG_WEBVIEW = false
@@ -28,8 +47,16 @@ const DEBUG_WEBVIEW = false
  *
  * 没有这个，WebView 里的报错在 logcat 里完全看不见，排查只能靠猜。
  * 用法：adb logcat | findstr TideWeb
+ *
+ * 正式包只转发 warn / error / 未捕获异常：console.log 在播放期间是有节奏地
+ * 往外打的（每首歌的进度节流日志、封面缓存命中…），每一条都要 JSON.stringify
+ * 一次再 postMessage 一次，纯属白烧主线程和桥带宽。要查界面问题把
+ * DEBUG_WEBVIEW 打开（或跑 dev 版）就能看到 log。
+ *
+ * 注意：这个字符串是在**原生侧拼好再注入**的，做不了运行期条件判断，
+ * 所以由 TS 在打包时决定注入哪一版（见下面的 CONSOLE_BRIDGE 定义）。
  */
-const CONSOLE_BRIDGE = `
+const CONSOLE_BRIDGE_VERBOSE = `
 (function () {
   function send(level, args) {
     try {
@@ -45,6 +72,29 @@ const CONSOLE_BRIDGE = `
   var log = console.log, err = console.error, warn = console.warn;
   console.log = function () { send('log', arguments); log.apply(console, arguments); };
   console.error = function () { send('error', arguments); err.apply(console, arguments); };
+  window.addEventListener('unhandledrejection', function (e) {
+    send('error', ['unhandled rejection: ' + (e.reason && e.reason.message || e.reason)]);
+  });
+})();
+true;
+`
+
+/** 正式包版本：不转发 console.log，其它照旧（warn/error/onerror/unhandled） */
+const CONSOLE_BRIDGE_QUIET = `
+(function () {
+  function send(level, args) {
+    try {
+      var parts = Array.prototype.map.call(args, function (a) {
+        if (typeof a === 'string') return a;
+        try { return JSON.stringify(a); } catch (e) { return String(a); }
+      });
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        cmd: '__log', args: { level: level, msg: parts.join(' ') }
+      }));
+    } catch (e) {}
+  }
+  var err = console.error, warn = console.warn;
+  console.error = function () { send('error', arguments); err.apply(console, arguments); };
   console.warn = function () { send('warn', arguments); warn.apply(console, arguments); };
   window.onerror = function (m, s, l, c) { send('error', [m + ' @' + l + ':' + c]); };
   window.addEventListener('unhandledrejection', function (e) {
@@ -53,6 +103,9 @@ const CONSOLE_BRIDGE = `
 })();
 true;
 `
+
+/** 真机排查时把 DEBUG_WEBVIEW 改成 true，界面 console.log 就会进 logcat */
+export const CONSOLE_BRIDGE = DEBUG_WEBVIEW ? CONSOLE_BRIDGE_VERBOSE : CONSOLE_BRIDGE_QUIET
 
 interface TideShellProps {
   /**
@@ -143,7 +196,31 @@ export const TideShell = ({ onOpenNativePage }: TideShellProps) => {
      * 那时如果还没开通道，之后所有事件（播放态 / 进度 / 歌词 / 榜单封面）
      * 都会被静默丢掉，界面看着能点、但永远不刷新，很难查。
      */
-    if (cmd === 'init') readyRef.current = true
+    if (cmd === 'init') {
+      readyRef.current = true
+      /*
+       * 补发一次当前播放态。
+       *
+       * bridge.subscribe() 在挂载时就会同步 emit 一帧 player，但那时 readyRef 还是
+       * false（页面脚本没跑到 init），那一帧会被上面的 emit() 直接丢掉 ——
+       * 结果是「冷启动恢复上次播放」时，迷你条要等到下一次 playStateChanged 才出现，
+       * 而暂停恢复的场景根本没有下一个事件，迷你条就一直空着。
+       *
+       * 这里不等 reply：init 的返回值里也带 player 快照，界面拿到后会自己画一次；
+       * 两边写同一份数据（applyPlayer 是幂等的，靠 song key 做变更判定），
+       * 重复一次没有副作用，但能覆盖「init 回执超时」那条路。
+       */
+      try {
+        const snap = bridge.snapshot()
+        if (snap) {
+          inject(`window.TideNative && window.TideNative.event('player', ${JSON.stringify(snap)}); true;`)
+        }
+      } catch (err) {
+        /* 内核还没就绪时取快照可能抛（本地库未加载），忽略即可：
+           init 的返回值里同样带一份 snapshot，界面照样能画出来 */
+        console.warn('[TideWeb] init 快照失败', err)
+      }
+    }
 
     /* 普通命令 */
     bridge.handle(cmd, args)
@@ -201,6 +278,29 @@ export const TideShell = ({ onOpenNativePage }: TideShellProps) => {
         showsVerticalScrollIndicator={false}
         showsHorizontalScrollIndicator={false}
         injectedJavaScriptBeforeContentLoaded={CONSOLE_BRIDGE}
+        /*
+         * 只让「我们自己的界面」在 WebView 里跑。
+         *
+         * 上面开了 allowUniversalAccessFromFileURLs（file:// 页面能跨域抓任意
+         * URL，见 styles/封面图那条），如果外部网页能在这个 WebView 里打开，
+         * 它就能拿到 window.ReactNativeWebView 这条桥 —— 等于把整个内核命令表
+         * （播放、下载、导入音源、打开原生设置）交给它。所以 http/https 一律
+         * 拦下来，改交系统浏览器。
+         *
+         * 放行：about:*（首帧空跳转）、data:（内联图）、file:///android_asset/tide/
+         */
+        onShouldStartLoadWithRequest={req => {
+          const url = req.url
+          if (isInternalUrl(url)) return true
+          if (/^https?:\/\//i.test(url)) {
+            Linking.openURL(url).catch(err => {
+              console.warn('[TideWeb] 打不开外部链接', url, err?.message ?? err)
+            })
+          } else {
+            console.warn('[TideWeb] 已拦截非界面跳转', url)
+          }
+          return false
+        }}
         onLoadStart={() => {
           loadT0Ref.current = Date.now()
           console.log('[TideWeb] loadStart')

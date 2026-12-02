@@ -5,8 +5,9 @@
 界面只负责显示与控制。
 
 - 界面工程（可独立预览）：`C:\Users\meiyou\.zcode\workspace\default\music-ui-mobile\`
-  （**仓库里有同一份源码**，见 `music-ui-mobile/`；`tools/sync-tide-assets.mjs` 把
-  `index.html/styles.css/app.js/api.js/sfx.js` 压缩后拷进 `android/app/src/main/assets/tide/`）
+  （**仓库里有同一份源码**，见 `music-ui-mobile/`；`tools/sync-ui-assets.mjs` 把
+  `index.html/styles.css/app.js/api.js/sfx.js` 压缩后拷进 `android/app/src/main/assets/tide/`，
+  压缩实现与期望字节在 `tools/_ui-assets-lib.mjs` —— 同步与校验共用，避免口径漂移）
 - 本工程内的落点：`src/tide/`（桥接）+ `android/app/src/main/assets/tide/`（界面资源）
 
 ---
@@ -687,8 +688,12 @@ id 前缀约定（界面与原生共用）：
 ## 三、怎么用
 
 ```powershell
+# 0. 全量回归（必须全绿再打包）
+node tools/run-all-checks.mjs
+
 # 1. 改了界面之后，先同步进 assets（否则 APK 里还是旧的）
-node tools/sync-tide-assets.mjs
+node tools/sync-ui-assets.mjs --dry-run     # 先看差异
+node tools/sync-ui-assets.mjs               # 清空目标目录后重新同步
 
 # 2. 打包
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\android-tools\build-android.ps1 arm64-v8a assembleRelease        # 真机
@@ -700,9 +705,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\android-tools\build-andro
 > 用 arm64 构建产出的 universal 包在 x86_64 模拟器上缺 `libquickbase64.so`，
 > 一进搜索页就弹「Unexpected error occurred」。**模拟器装 `x86_64` 那个包**
 > （单 ABI 的 versionCode 更低，`adb install` 要加 `-d`）。
-> 打完包先跑 `python tools/check-apk-assets.py`，确认 APK 里的界面就是刚改的那份。
+> 打完包跑 `node tools/verify-release-apk.mjs <apk>` —— 它一口气查四件事：
+> bundle 里是不是这一版的版本号、`assets/tide/*` 与同步后的字节是否逐个一致、
+> 有没有混进测试脚本/残留、packageName 与 versionName 对不对。
 
-> 界面源目录可以用环境变量改：`TIDE_UI_SRC=D:/path/to/ui node tools/sync-tide-assets.mjs`
+> 界面源目录可以用环境变量改：`TIDE_UI_SRC=D:/path/to/ui node tools/sync-ui-assets.mjs`
 
 ### 三个壳层，逐级回退
 
@@ -728,8 +735,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\android-tools\build-andro
 | `preview.html` + `preview-shots.py` | 无头 Edge 截图，看某个页面的样子（支持 `clicks` / `type` 驱动） |
 | `fetch-eq-presets.py` | 重抓 VLC / AutoEq 的预设，跟 `soundEffectPresets.ts` 里的数字逐条对比（上游更新时用） |
 | `verify-fx-tips.py` | 在模拟器上按可见文字真点，验收播放音效 + 搜索联想 + 「我的」设置行 + 音源页（含真换一次源）+ **添加音源页（真下载 + 真导入 + 两段式删除）** + 收藏页签 + 搜歌单 + 猜你喜欢首数 + **原生设置页行高**。**点页面里的行要用 `tap_row`（会在点之前先把它滑进屏幕），点底栏页签要用 `tap_last`，点音源行要用 `tap_source_row`，点某行的垃圾桶要用 `tap_src_trash_of`，点地址输入框要用 `tap_src_url_input`** —— 全是踩出来的，见坑 43/44/47/49/50/51 |
-| `check-apk-assets.py`（v1.9.19 新加） | 逐字节比 APK 内 `assets/tide/*` 与界面源目录的 SHA256。**打完包先跑它**，别让「改了界面忘了同步」骗到设备验收 |
-| `check-bundle.py`（v1.9.19 新加） | 查 APK 里那份 `index.android.bundle`（Hermes 字节码，**代码搜不到、只有字符串表是明文**）：按字符串字面量确认桥的改动在里面（`homeLikes`/`setTidePalette`/`web_albumpic_short`），再比关键源文件的 mtime 是否都早于 APK |
 | `check-pick-spread.mjs`（v1.9.19 新加） | 验 `pickSpread` 不会死循环（21 项）。**从 `bridge.ts` 抽源码**再跑，不是抄一份，见坑 48 |
 | `_probe-v1920.py`（v1.9.20 新加） | 只拍「洛雪原生设置」与「添加音源」两页，并 dump 后者的节点 —— 改这两页时几十秒就能看一眼 |
 | `_probe-addsrc.py`（v1.9.20 新加） | 只走「我的 → 添加歌源 → 填地址 → 导入 → 删除」这一段（可 `--keep` 不重启 App，也可直接传一个 URL 做对照），调验收脚本时比跑整条 flow 快得多 |
@@ -2200,7 +2205,7 @@ gh release create v<version> build-staging/TideMusic-v<version>-arm64.apk \
    内核就绪之后的 —— 不会出现「首页空着 / 迷你条没有上次那首」。
    **实测证明这个拆分不是省 460ms 那么简单**：对照包（串行版）HomeScreen 时间会
    在网络差时飙到 +1216~+1957ms，拆分版稳定在 +420~+690ms。
-2. **Web 资源压缩**（`tools/sync-tide-assets.mjs`）：386KB → 271KB。
+2. **Web 资源压缩**（`tools/sync-ui-assets.mjs`，压缩逻辑在 `tools/_ui-assets-lib.mjs`）：386KB → 271KB。
    JS 用 terser 但**只去注释/空白**（`compress:false, mangle:false`，不冒险重写逻辑）；
    CSS 用脚本里的扫描器去注释 + 折叠空白（跳过字符串里的 `/*`，不删 `calc(a + b)` 与
    后代选择器 `a :hover` 需要的空格）；HTML 不动。
@@ -2643,7 +2648,12 @@ v1.9.8 = 14.54 MB，`5F871B11…`；v1.9.11 = 14.29 MB，`D8AAA0AD…`。
 签名（apksigner）、ABI 只有 arm64-v8a、`assets/tide/` 五个文件齐全、
 `index.android.bundle` 存在；并打印 SHA256 与体积。
 **另外逐字节比 APK 内 `assets/tide/*` 与源目录的 SHA256** —— 这是 v1.9.12 新加的硬门槛，
-防的是「改了界面忘了 `sync-tide-assets.mjs`，打包进去的是上一版界面」。
+防的是「改了界面忘了同步，打包进去的是上一版界面」。
+
+> ⚠️ v1.9.43 起交付门禁统一收口到 **`tools/verify-release-apk.mjs`**（零依赖、四道门禁：
+> bundle 版本号 / UI 资产逐文件哈希 / 测试脚本残留 / packageName+versionName）。
+> 旧的 `sync-tide-assets.mjs`、`check-apk-assets.py`、`check-bundle.py` **已删除** ——
+> 前两者不知道 UI 同步会做压缩，会误报「哈希不一致」。
 
 **清旧包**（用户：「别的版本都清掉 留最后一个」）用两个脚本，都是**移进回收站**不是硬删：
 

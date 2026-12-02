@@ -517,6 +517,7 @@
   "version_tip_checking": "檢查更新中...⏳",
   "version_tip_downloaded": "安裝包已經下載完畢。",
   "version_tip_failed": "下載失敗，已自動嘗試多個下載來源。可點「重試」，或點下方連結用瀏覽器手動下載。",
+  "version_tip_install_failed": "安裝包已下載完成，但沒能開啟系統安裝頁。請再點一次「安裝」，或到「設定 → 軟體更新」裡重試。",
   "version_tip_latest": "軟體已是最新，盡情地體驗吧~🥂",
   "version_tip_min": "已切換到後台下載，你可以去「設定 → 軟體更新」重新開啟本視窗哦",
   "version_tip_unknown": "獲取最新版本資訊失敗，建議手動去項目位址檢查是否有新版本",
