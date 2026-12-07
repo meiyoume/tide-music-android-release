@@ -1,7 +1,11 @@
 {
-  "version": "1.9.43",
-  "notes": "## 潮汐音乐 1.9.43",
+  "version": "2.0.0",
+  "notes": "## 潮汐音乐 2.0.0\n\n这是 2.0 的第一个候选版本，也是**原生重写的完结篇**。\n\n### 更新器（防投毒）\n\n- 应用内更新改用 **Ed25519 离线验签**：清单必须通过内置公钥校验才会被采用。\n  7 个更新源里任何一个被劫持、返回伪造的高版本号，都会被直接丢弃。\n- 纯 Kotlin 实现（RFC 8032），**不引入 BouncyCastle、不加 `.so`**，\n  兼容 Android 8.0+（系统自带 Ed25519 要到 Android 13，所以自己实现）。\n- 下载：128KB/2.5 秒测速择优、15 秒滑动窗口慢速自动换源、\n  落盘强制校验 size + sha256；断点复用已校验的包。\n- **下载与安装解耦**：没授权「安装未知应用」或取消了安装页，\n  不会丢进度、不会重下，再点一次「立即安装」即可。\n\n### 音效\n\n- 系统均衡器 + 重低音，7 种预设（关闭 / 流行 / 摇滚 / 人声增强 / 轻音乐 / 低音增强 / 自定义）。\n- 自定义 5 段频带，配置持久化，下次播放自动生效。\n- 设备不支持硬件音效时会温和提示，**不会崩溃，也不影响播放**。\n\n### 播放\n\n- 新增「允许与其他应用同时播放」开关：开启后不再抢占音频焦点。\n\n### 曲库（2.0 累积）\n\n- 收藏 / 自建歌单 / 最近播放全部落在本地数据库，红心全站实时联动。\n- 本地音乐双通道扫描（媒体库 + 授权目录），同名 `.lrc` 自动配对。\n- 下载管理：2 并发 + 断点续传，落到 `Music/TideMusic/`。\n- 桌面悬浮歌词：可拖动、锁定后触摸穿透，通知栏兜底解锁。\n- **1.9.x 数据无损迁移**：只读旧库，收藏/歌单/音源一次性搬过来，重复执行幂等。\n\n### 说明\n\n- 包名与签名与 1.9.43 完全一致，可直接覆盖升级。\n- 本版为候选版（rc1），若发现问题会在 2.0.x 修复。\n",
   "history": [
+    {
+      "version": "1.9.43",
+      "notes": "## 潮汐音乐 1.9.43"
+    },
     {
       "version": "1.9.42",
       "notes": "## 潮汐音乐 1.9.42\n\n修「点更新后像没反应、不下载」。原因：点更新后先并发给 4 个源做 300KB 测速（最多 5 秒），这期间弹窗显示 0 B/0 B；加上国内到 GitHub 线路只有几十 KB/s，容易以为卡死。\n\n这版：连接阶段显示「正在连接下载源，请稍候（约 3~10 秒）」；测速改 128KB/2.5 秒；新增停滞看门狗（15 秒无进展自动换源）。下载完仍校验大小与 SHA-256。\n"
@@ -17,33 +21,29 @@
     {
       "version": "1.9.39",
       "notes": "进度条 seek 改为预测进度 + 持续跳变过滤。"
-    },
-    {
-      "version": "1.9.38",
-      "notes": "进度条 seek 乱序旧包保护。"
     }
   ],
   "apk": {
     "phone": {
-      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-v1.9.43-arm64.apk",
+      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.0.0/TideMusic-v2.0.0-arm64.apk",
       "mirrors": [
-        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-v1.9.43-arm64.apk",
-        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-v1.9.43-arm64.apk",
-        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-v1.9.43-arm64.apk"
+        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.0.0/TideMusic-v2.0.0-arm64.apk",
+        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.0.0/TideMusic-v2.0.0-arm64.apk",
+        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.0.0/TideMusic-v2.0.0-arm64.apk"
       ],
-      "sha256": "fd01ef1998b370cff00c85f2fce79d84481428b4ba61e1c9f20a953c782d29a6",
-      "size": 15040487
+      "sha256": "1b1fd5cd4aebeccf86caa98e22d767aa9998cfd611ac711bf3264491a73e1b51",
+      "size": 4767336
     },
     "tablet": {
-      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-Pad-v1.9.43-arm64.apk",
+      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.0.0/TideMusic-Pad-v2.0.0-arm64.apk",
       "mirrors": [
-        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-Pad-v1.9.43-arm64.apk",
-        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-Pad-v1.9.43-arm64.apk",
-        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v1.9.43/TideMusic-Pad-v1.9.43-arm64.apk"
+        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.0.0/TideMusic-Pad-v2.0.0-arm64.apk",
+        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.0.0/TideMusic-Pad-v2.0.0-arm64.apk",
+        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.0.0/TideMusic-Pad-v2.0.0-arm64.apk"
       ],
-      "sha256": "38b035a134a8eb32fb3c6482ef61b11519fe17f5b5212c4b44447dbaf587e1c6",
-      "size": 15040502
+      "sha256": "9490e186b0cb55dc34c5a1c278f4b98db01aa985d2632e05bbc049406af45de3",
+      "size": 4767356
     }
   },
-  "sig": "DWlDg8jxW3cl9Kfky8Jadqa0RkXN1I8u2wEg+LM0sMxRhIxMNXrFUfHdovDG+Z0RYOf3m+NgWG2hAqvyj8OFBA=="
+  "sig": "CxlNZwL/nnc1vS7YNSaa/UyXlRbHvyKmj0yk5+3oWc9Mn/vIG9uPhgKbuARTIjvHY32xVXlgaxIlAqnxgU9GCQ=="
 }
