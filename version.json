@@ -1,6 +1,6 @@
 {
   "version": "2.1.5",
-  "notes": "- 内置音源从 8 个扩到 18 个，全部来自电脑版，不再只有几个能选\n- 音源页每个源都显示支持哪些平台，可用率不再卡在 2%\n- 浮动播放条换成深色胶囊，能看到专辑封面和下一首按钮\n- 播放页补齐大封面、可拖到底的进度条与五个对称按钮\n- 歌单详情简介只出现一次，按钮改成「播放全部」+「收藏歌单」",
+  "notes": "- 内置音源从 5 套补到 18 套，电脑版能用的源手机上也都有\n- 首页每日推荐点一下能看全部歌曲，右下角按钮直接开播\n- 播放条右侧新增「下一首」，歌名旁的封面不再是一片空白\n- 歌单简介不再重复出现，曲目总数显示真实数量\n- 修好了后台歌词偶发卡死导致的「无响应」弹窗",
   "history": [
     {
       "version": "2.1.4",
@@ -35,8 +35,8 @@
         "https://hub.gitmirror.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.5/TideMusic-v2.1.5-arm64.apk",
         "https://github.moeyy.xyz/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.5/TideMusic-v2.1.5-arm64.apk"
       ],
-      "sha256": "a329c80240ec3fe1527e28303b7427ae15887ec5ccbfe5788b4abee15ebb8641",
-      "size": 5099503
+      "sha256": "adc455d399e7eccd37812ca20d320e26f84f96273451e46a5a132bf707bc5889",
+      "size": 5099523
     },
     "tablet": {
       "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.5/TideMusic-Pad-v2.1.5-arm64.apk",
@@ -49,9 +49,9 @@
         "https://hub.gitmirror.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.5/TideMusic-Pad-v2.1.5-arm64.apk",
         "https://github.moeyy.xyz/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.5/TideMusic-Pad-v2.1.5-arm64.apk"
       ],
-      "sha256": "469a435d47796f6535e32fe9ac9ad3e1702c7e5b5d8eb69af4b67683a1aaba5f",
-      "size": 5099523
+      "sha256": "2d49e351dc89eb74c6641f110456b32fdbcf68af47a2a0071cb4d7c8c64ba443",
+      "size": 5099543
     }
   },
-  "sig": "EMR2WxdOEWx1OZA/GeesCk0FM6WkCBcKaikvIyHyEAjxmPK2dTpqseiwyVjIbGmpxI5NHnAMPLACj9ru7T17BQ=="
+  "sig": "AMDlVd4lcZnOnyxWwPbWMuVPH0gZPtEaxhbu3ht86ZWnRy+UI1XSOo9FZN5g3V3zVdtrQA09/w6EhMtwqvDHBA=="
 }
