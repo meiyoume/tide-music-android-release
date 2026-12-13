@@ -1,7 +1,11 @@
 {
-  "version": "2.1.6",
-  "notes": "- 修好了点任意榜单就闪退的问题，酷狗、QQ、酷我、咪咕、网易云的榜单都能正常点进去了\n- 播放页现在能看清当前是 128K 还是 FLAC，点一下音质标签就能换档，换的时候歌不会断、进度也不会跳回去\n- 播放器、二级页面、切换底部标签都补上了滑入滑出的过渡，不再是硬切；红心和封面也有了自己的小动画\n- 桌面悬浮歌词的字号和透明度改成可以拖的滑杆，拖多少立刻就能看到",
+  "version": "2.1.7",
+  "notes": "- 首页搜索框的提示字不再被挤成两个字，各模块之间的间距也拉开了，不再挤成一坨\n- 播放页恢复干净样子：进度条下面只留两个时间，音质收进了右上角的「⋯」里，点「音质」就能换档\n- 六套主题的颜色统一了，同一屏里不会再出现两种深浅不一的深色\n- 点歌时偶尔放错成列表第一首的问题修好了\n- 迷你条下方那条缝隙不再露出被切掉半截的歌名",
   "history": [
+    {
+      "version": "2.1.6",
+      "notes": "- 修好了点任意榜单就闪退的问题，酷狗、QQ、酷我、咪咕、网易云的榜单都能正常点进去了\n- 播放页现在能看清当前是 128K 还是 FLAC，点一下音质标签就能换档，换的时候歌不会断、进度也不会跳回去\n- 播放器、二级页面、切换底部标签都补上了滑入滑出的过渡，不再是硬切；红心和封面也有了自己的小动画\n- 桌面悬浮歌词的字号和透明度改成可以拖的滑杆，拖多少立刻就能看到"
+    },
     {
       "version": "2.1.5",
       "notes": "- 内置音源从 5 套补到 18 套，电脑版能用的源手机上也都有\n- 首页每日推荐点一下能看全部歌曲，右下角按钮直接开播\n- 播放条右侧新增「下一首」，歌名旁的封面不再是一片空白\n- 歌单简介不再重复出现，曲目总数显示真实数量\n- 修好了后台歌词偶发卡死导致的「无响应」弹窗"
@@ -17,41 +21,37 @@
     {
       "version": "2.1.2",
       "notes": "## 潮汐音乐 2.1.2\n\n### 修好了四个真机问题\n\n**1. 胶囊按钮变成空白药丸**\n主题里 12 个文字样式的行高被当成了「字号倍数」，一个 14sp 的正文算出了 294sp 的行高，\n于是所有胶囊里的文字都被顶到容器外面，只剩下一排空药丸。\n现在行高全部改回正常倍数，胶囊里的文字用紧凑行高垂直居中；另外加了一条守卫，\n以后任何样式的行高只要超过字号的 2.5 倍，编译期就会直接报错。\n\n**2. 首页和五大平台的数据加载不出来**\n- 默认平台改成 QQ 音乐，与胶囊第一位一致（以前默认酷我）。\n- 酷我的榜单、榜单曲目、歌单分类、推荐歌单全部换了新接口。原来的接口要 CSRF\n  token，而网站已经不再下发这个 token 了；榜单曲目的时长也改读真实时长字段，\n  之前读到的是 29 秒的试听长度。\n- 网易云和咪咕也换成了当前还能用的接口，咪咕的 Referer 必须是 app.c.nf.migu.cn。\n- 修掉一个只在真机上才会崩的坑：网易云榜单接口返回的 JSON 里有重复的键，\n  安卓自带的解析器遇到重复键会直接抛异常（浏览器和 Node 都是静默取最后一个），\n  现在解析前会自动把重复键压平。\n- 接口偶发抽风时不再把原始报错甩给用户（以前会显示「接口返回看不懂了：无 data」），\n  改成一句温和提示加一个「重试」按钮；每日推荐的首个榜单挂了会自动换第二个榜单。\n\n**3. 去掉那层发蓝的脏灰**\n亮色改成纯白页面 + 苹果标准中性灰，三通道完全对齐，不再有冷调蓝感；\n暗色换成沉稳的炭灰。胶囊选中态不再是大黑药丸，改成浅灰底 + 深炭色粗体字。\n设置里的主题名改成「纯净浅灰 / 沉稳深灰 / 跟随系统」。\n\n**4. 内置音源从 2 套扩到 4 套**\n新增「星海音乐源 v3.2.23」和「全豆要[聚合音源] v4.1」，两套都实测能拿到真实音频。\n四套脚本逐份做过静态审计，没有任何硬编码的私有 key、卡密或授权码。\n升级到 2.1.2 后，新增的内置音源会自动打开，不用手动导入。\n\n顺带修了旧版数据迁移的一个遗漏：以前按音源名字去重，同名的不同版本会被丢掉\n（你原来的库里 38 个音源里有 3 组同名），现在改成按脚本内容比对，一条都不会少。\n之前已经迁移过的话，这次启动会自动补一次，不会重复导入、也不会删你现有的任何东西。\n\n### 升级方式\n应用内「检查更新」直接下，或者从下面的链接手动下载。覆盖安装即可，数据和设置都保留。\n\n- 手机：`TideMusic-v2.1.2-arm64.apk`\n- 平板：`TideMusic-Pad-v2.1.2-arm64.apk`\n"
-    },
-    {
-      "version": "2.1.1",
-      "notes": "## 潮汐音乐 2.1.1\n\n修一个会导致 1.9.43 用户完全装不上新版的严重问题。\n\n### 修了什么\n\n**从 1.9.43 点更新会被安装器拒绝。** 症状是安装时弹「已安装更高版本」，装不进去。\n\n原因是旧版 1.9.43 的 RN 工程用了 `splits.abi` 分 ABI 打包规则，实际写进 APK 的 `versionCode`\n会被算成 `基础版本号 × 1000 + ABI 序号`：\n- arm64 单架构包真实值是 **128003**\n- universal 包真实值是 **128009**\n\n而 2.1.0 的 `versionCode` 只有 **210**。`210 < 128003`，安卓安装器按「降级安装」直接拒装。\n\n2.1.1 把 `versionCode` 提到 **201010**，并确立长期号段规范：\n\n```\nversionCode = major × 100000 + minor × 1000 + patch × 10\n```\n\n2.1.1 → `201010`，2.1.2 → `201020`，2.2.0 → `202000`。\n这条规范保证 2.x 起的每个版本都远大于 1.9.43 的 128009，再也不会踩这个坑。\n\n### 加了防回归门禁\n\n发布体检里新增两道硬断言，从 Release APK 的 AndroidManifest 直接读真实 `versionCode`：\n\n- 必须**严格大于 128009**，否则构建门禁直接失败；\n- 必须**等于当前预期值 201010**，且符合上面的号段规范。\n\n这道断言做过反向验证：把期望值改成 `210`、`128003`、`128009` 都会让门禁失败退出，\n只有 `201010` 通过。以后再有人手滑写小版本号，发版流程会当场拦下。\n\n### 界面与功能\n\n与 2.1.0 完全一致，没有其他改动：高级灰白 / 深岩暗灰双主题、手机三 Tab + 悬浮迷你条、\n平板三栏、首页 5 平台联动、多音源串行接力、酷狗 mobilecdn v3 接口。\n\n### 升级说明\n\n- **1.9.43 用户这次可以正常升级了**，覆盖安装即可，收藏 / 歌单 / 音源全部继承。\n- 已经在 2.1.0 的用户同样能升，`201010 > 210`。\n- 包名与签名与 1.9.43 逐字节一致，不需要卸载重装。\n"
     }
   ],
   "apk": {
     "phone": {
-      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-v2.1.6-arm64.apk",
+      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-v2.1.7-arm64.apk",
       "mirrors": [
-        "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-v2.1.6-arm64.apk",
-        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-v2.1.6-arm64.apk",
-        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-v2.1.6-arm64.apk",
-        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-v2.1.6-arm64.apk",
-        "https://gh-proxy.org/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-v2.1.6-arm64.apk",
-        "https://hub.gitmirror.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-v2.1.6-arm64.apk",
-        "https://github.moeyy.xyz/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-v2.1.6-arm64.apk"
+        "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-v2.1.7-arm64.apk",
+        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-v2.1.7-arm64.apk",
+        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-v2.1.7-arm64.apk",
+        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-v2.1.7-arm64.apk",
+        "https://gh-proxy.org/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-v2.1.7-arm64.apk",
+        "https://hub.gitmirror.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-v2.1.7-arm64.apk",
+        "https://github.moeyy.xyz/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-v2.1.7-arm64.apk"
       ],
-      "sha256": "c255761e296d2e22de04aba19fbe7592e8b045df7c979c899858beacf7249ebb",
-      "size": 5115903
+      "sha256": "ae390b5bb582508a8869fe7ff440ec56840ca630fa9c2dec5d6dad37d94f2f12",
+      "size": 5115907
     },
     "tablet": {
-      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-Pad-v2.1.6-arm64.apk",
+      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-Pad-v2.1.7-arm64.apk",
       "mirrors": [
-        "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-Pad-v2.1.6-arm64.apk",
-        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-Pad-v2.1.6-arm64.apk",
-        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-Pad-v2.1.6-arm64.apk",
-        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-Pad-v2.1.6-arm64.apk",
-        "https://gh-proxy.org/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-Pad-v2.1.6-arm64.apk",
-        "https://hub.gitmirror.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-Pad-v2.1.6-arm64.apk",
-        "https://github.moeyy.xyz/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.6/TideMusic-Pad-v2.1.6-arm64.apk"
+        "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-Pad-v2.1.7-arm64.apk",
+        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-Pad-v2.1.7-arm64.apk",
+        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-Pad-v2.1.7-arm64.apk",
+        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-Pad-v2.1.7-arm64.apk",
+        "https://gh-proxy.org/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-Pad-v2.1.7-arm64.apk",
+        "https://hub.gitmirror.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-Pad-v2.1.7-arm64.apk",
+        "https://github.moeyy.xyz/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.7/TideMusic-Pad-v2.1.7-arm64.apk"
       ],
-      "sha256": "177aea49c9996dab3f477e503226869516470261c3e42a0f86bacd9c0fadb041",
-      "size": 5115923
+      "sha256": "7286605a70f289d650df95cf1c2a6daba6ade2d64d5227b42cbde802787f170d",
+      "size": 5115927
     }
   },
-  "sig": "4OMzDDxZvfP8tqYt9K8K0Npa4f7EY+aNCC2QFvvMAhsqaXSxiiE6F1QBgSbM5MQLGGkpCjY0M0gkwkbnaCZADg=="
+  "sig": "AidvtefQu63jgwch8tIuyoIqPnRbUG6EgAhaEqszbb78PJFjkgORwgl0mpKnaZUV2lKTF3Skwds3aoUAMXkCDg=="
 }
