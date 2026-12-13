@@ -1,7 +1,11 @@
 {
-  "version": "2.1.3",
-  "notes": "## 潮汐音乐 2.1.3\n\n这一版把 v2.1.2 真机暴露的四个问题全部根治了。音源那条「所有平台 0% / 0ms」不是一个 bug，是四个，现在逐个说清楚。\n\n### 音源：四个真凶全找到了\n\n**1. QuickJS 单线程池自死锁（你判断的那个方向是对的）**\nquickjs-kt 只有一个 jobDispatcher，`evaluate()` 尾部的 `awaitAsyncJobs().joinAll(...)` 在等所有 `asyncFunc` 恢复，而恢复用的 coroutineScope 就是同一个 dispatcher。单线程 executor 下 eval 占着唯一条线程，恢复 job 排不上队，100% 死锁到超时。改成 `newFixedThreadPool(2)` 之后，全豆要的 5 个 20 秒超时变成 5/5 成功，单平台 446ms~2.4s。\n\n**2. `toLxMusicInfo()` 写出重复键（这个才是 0ms 的真因）**\n旧实现手拼 JSON，`songmid` 写了两遍（基础字段一次、`extra` 里又一次）。Android 的 `org.json` 比浏览器严格，直接抛 `Duplicate key \"songmid\"`，脚本连 handler 都没进去，每个平台都在 1ms 内失败。改用 `JSONObject` 重建，同时补齐洛雪 v2 的嵌套 `meta`（songId/hash/strMediaMid/copyrightId/_qualitys…），`interval` 统一成 `mm:ss`。\n\n**3. 脚本的 `User-Agent` 被无条件丢弃**\n`LxHttpClient` 里有一行 `if (k.equals(\"User-Agent\")) return@forEach`，把脚本声明的 UA 扔了，服务端按默认浏览器 UA 判为非法客户端。现在脚本 UA 优先，默认 UA 只做兜底。\n\n**4. 一次超时毒死整轮 + console 缺方法**\n超时后引擎被废弃重建，但新的那代没有 shim 和脚本，之后每个平台都在 1ms 内报 `not a function`。现在重建时会重放 shim + 脚本。另外原生 QuickJS 的 console 没有 `group`/`groupEnd`/`table`，gdstudio 在 `env !== 'mobile'` 分支里调用它就同步抛错，已补齐。\n\n### 音源：严格串行实测（单实例、间隔 ≥1.5s）\n\n按铁律跑了真实 `QuickJsEngine` + `LxScriptRuntime`，每个音源跑真解析、确认拉到音频字节（不是预览占位音频）：\n\n| 音源 | 版本 | 可播平台 | 实测 |\n|---|---|---|---|\n| 星海音乐源 | v3.2.23 | 咪咕 827ms / 酷狗 1261ms / 酷我 2374ms | 206 audio/mpeg 4096B |\n| 全豆要[聚合] | v4.1 | 酷我 1058ms | 206 audio/mpeg 4096B |\n| 念心音源 | v1.0.2 | 酷狗 / 酷我 | 真实音频字节 |\n\n审计了电脑版 26 个脚本 + 你导入的 38 个，去重后 18 + 15 个干净候选，最终只有这 3 套在 2026-12 真的能放。所以内置清单是 **3 套默认启用（星海★ / 念心★ / 全豆要）+ 2 套默认停用兜底（玉宁熙-Pro、gdstudio）**，没有为了凑数塞假源。清单里每套都标了实测可用的平台和失败原因。\n\n卡片状态也不再只说「全部平台都没解析出可播链接」，现在会写「kw wy：超时（timeout 10000ms）」「多数是超时，另有 1 类别的原因」这种能定位问题的摘要。\n\n### 下载：不再卡一拍\n\n更新下载改成**并发 Range 测速**：7 个镜像同时发 `Range: bytes=0-131071`（只拉 128KB），每源独立 `callTimeout(3s)`，谁快用谁并立刻开下。镜像列表新增 gh-proxy.com / ghfast.top / ghproxy.net / gh-proxy.org / hub.gitmirror.com / github.moeyy.xyz。\n\n看门狗换成**独立协程每 500ms 检查**，首字节 5 秒没到、或有备源时 5 秒均速 <50 KB/s，立刻 `call.cancel()` 打断阻塞中的 `input.read()` 并切下一个源——不再干等 20 秒 readTimeout。\n\n歌曲下载单独配了大文件 OkHttpClient（连接复用、128KB 缓冲、按 `sourceId` 补合法 Referer），卡死判定 8 秒无增长或持续 <25 KB/s 就重新解析换源。\n\n### 界面\n\n音源卡重排成四行：星标 + **完整源名**（不再截成 3 个字）+ 删除 + 开关 / 版本徽标 + 内置标签 + 平台胶囊（FlowRow 自动换行不溢出）/ 状态点 + 具体原因 + 冷却重置 / 作者 + 公益提示。底栏加了安全区，最后一张卡不会被压住。\n\n版本徽标修掉了 `vv3.2.23`——脚本头写 `v3.2.23` 和 `3.2.23` 都有，现在循环剥前缀再统一补一个 v。\n\n首页标签条不再出现「精选 精选 全部」：第一格固定 `精选`，平台返回的 `精选`/`全部`/`推荐`/`默认` 自动过滤且同名去重。\n\n歌单封面右下角的黑「97 首」去掉了，封面保持干净；数量挪到副信息行「97 首 · 创建者」，标题固定两行但不写死高度，单行标题下不再留一块白。\n\n榜单卡改成奇偶交替：奇数用主题浅色面，偶数纯白 + 细描边，两张卡不再糊在一起。\n\n### 六套主题\n\n设置页改成**色卡格子**（每格三个点：页面底 / 卡片面 / 强调色），六套实体主题 + 跟随系统：\n\n- **纯净浅灰**（默认）`#FFFFFF` 画布 + `#E5E5EA` 胶囊 + `#3A3A3C` 主按钮\n- **暖纸象牙** `#FAF8F4` 画布 + 白卡 + `#6B5E51` 暖褐强调\n- **晴空潮汐** `#F4F8FB` 画布 + `#2E6F9E` 深青强调 + `#E3EEF7` 选中胶囊\n- **松雾浅绿** `#F4F8F5` 画布 + `#3A7A62` 森林绿强调 + `#E1EFE8` 选中胶囊\n- **樱雾浅粉** `#FDF7F8` 画布 + `#B55D6F` 豆沙玫瑰强调 + `#F6E4E8` 选中胶囊\n- **沉稳深灰** `#141416` 画布 + `#1F1F23` 卡片 + `#D8DCE3` 焦点（不是死黑，不是刺眼白）\n\n老配置全部平滑回退到纯净浅灰——特别是 2.0.x 的 `sky` 不会自动变成晴空潮汐，不替老用户做审美决定。主题 key 存字符串不存序号。\n\n### 顺手修的一个真 bug\n\n`extra[\"hash\"]` 是空串时会被当成有效值塞进 JSON，脚本拿空 hash 去拼 URL 直接 404。现在空值一律退回 songId 兜底。\n\n### 验证\n\n- 单元测试 **738 个全绿，0 失败**（新增 52 个：死锁 4 / UA 12 / meta 嵌套 7 / 去 vv + 标签 15 / Range 测速 9 / 看门狗 5）\n- 双端 Debug + Release 构建通过，R8 存活，签名与 1.9.43 逐字节一致\n- versionCode 201030 > 128009，不会触发降级拒装\n- 零私有凭据、零 K×H、旧仓库与电脑版工程零改动\n",
+  "version": "2.1.4",
+  "notes": "- 音源彻底修好：五个平台都能放歌，每个平台至少两套音源可用\n- 点歌后不再报错退出，播放进度正常往下走\n- 一键体检三套并行、点完 30 秒冷却，每张卡另有单源重测\n- 首页排版与主题层次对齐定稿，最后一张卡不再被播放条压住\n- 更新弹窗按钮固定在底部，没开安装权限会直接跳到授权页",
   "history": [
+    {
+      "version": "2.1.3",
+      "notes": "## 潮汐音乐 2.1.3\n\n这一版把 v2.1.2 真机暴露的四个问题全部根治了。音源那条「所有平台 0% / 0ms」不是一个 bug，是四个，现在逐个说清楚。\n\n### 音源：四个真凶全找到了\n\n**1. QuickJS 单线程池自死锁（你判断的那个方向是对的）**\nquickjs-kt 只有一个 jobDispatcher，`evaluate()` 尾部的 `awaitAsyncJobs().joinAll(...)` 在等所有 `asyncFunc` 恢复，而恢复用的 coroutineScope 就是同一个 dispatcher。单线程 executor 下 eval 占着唯一条线程，恢复 job 排不上队，100% 死锁到超时。改成 `newFixedThreadPool(2)` 之后，全豆要的 5 个 20 秒超时变成 5/5 成功，单平台 446ms~2.4s。\n\n**2. `toLxMusicInfo()` 写出重复键（这个才是 0ms 的真因）**\n旧实现手拼 JSON，`songmid` 写了两遍（基础字段一次、`extra` 里又一次）。Android 的 `org.json` 比浏览器严格，直接抛 `Duplicate key \"songmid\"`，脚本连 handler 都没进去，每个平台都在 1ms 内失败。改用 `JSONObject` 重建，同时补齐洛雪 v2 的嵌套 `meta`（songId/hash/strMediaMid/copyrightId/_qualitys…），`interval` 统一成 `mm:ss`。\n\n**3. 脚本的 `User-Agent` 被无条件丢弃**\n`LxHttpClient` 里有一行 `if (k.equals(\"User-Agent\")) return@forEach`，把脚本声明的 UA 扔了，服务端按默认浏览器 UA 判为非法客户端。现在脚本 UA 优先，默认 UA 只做兜底。\n\n**4. 一次超时毒死整轮 + console 缺方法**\n超时后引擎被废弃重建，但新的那代没有 shim 和脚本，之后每个平台都在 1ms 内报 `not a function`。现在重建时会重放 shim + 脚本。另外原生 QuickJS 的 console 没有 `group`/`groupEnd`/`table`，gdstudio 在 `env !== 'mobile'` 分支里调用它就同步抛错，已补齐。\n\n### 音源：严格串行实测（单实例、间隔 ≥1.5s）\n\n按铁律跑了真实 `QuickJsEngine` + `LxScriptRuntime`，每个音源跑真解析、确认拉到音频字节（不是预览占位音频）：\n\n| 音源 | 版本 | 可播平台 | 实测 |\n|---|---|---|---|\n| 星海音乐源 | v3.2.23 | 咪咕 827ms / 酷狗 1261ms / 酷我 2374ms | 206 audio/mpeg 4096B |\n| 全豆要[聚合] | v4.1 | 酷我 1058ms | 206 audio/mpeg 4096B |\n| 念心音源 | v1.0.2 | 酷狗 / 酷我 | 真实音频字节 |\n\n审计了电脑版 26 个脚本 + 你导入的 38 个，去重后 18 + 15 个干净候选，最终只有这 3 套在 2026-12 真的能放。所以内置清单是 **3 套默认启用（星海★ / 念心★ / 全豆要）+ 2 套默认停用兜底（玉宁熙-Pro、gdstudio）**，没有为了凑数塞假源。清单里每套都标了实测可用的平台和失败原因。\n\n卡片状态也不再只说「全部平台都没解析出可播链接」，现在会写「kw wy：超时（timeout 10000ms）」「多数是超时，另有 1 类别的原因」这种能定位问题的摘要。\n\n### 下载：不再卡一拍\n\n更新下载改成**并发 Range 测速**：7 个镜像同时发 `Range: bytes=0-131071`（只拉 128KB），每源独立 `callTimeout(3s)`，谁快用谁并立刻开下。镜像列表新增 gh-proxy.com / ghfast.top / ghproxy.net / gh-proxy.org / hub.gitmirror.com / github.moeyy.xyz。\n\n看门狗换成**独立协程每 500ms 检查**，首字节 5 秒没到、或有备源时 5 秒均速 <50 KB/s，立刻 `call.cancel()` 打断阻塞中的 `input.read()` 并切下一个源——不再干等 20 秒 readTimeout。\n\n歌曲下载单独配了大文件 OkHttpClient（连接复用、128KB 缓冲、按 `sourceId` 补合法 Referer），卡死判定 8 秒无增长或持续 <25 KB/s 就重新解析换源。\n\n### 界面\n\n音源卡重排成四行：星标 + **完整源名**（不再截成 3 个字）+ 删除 + 开关 / 版本徽标 + 内置标签 + 平台胶囊（FlowRow 自动换行不溢出）/ 状态点 + 具体原因 + 冷却重置 / 作者 + 公益提示。底栏加了安全区，最后一张卡不会被压住。\n\n版本徽标修掉了 `vv3.2.23`——脚本头写 `v3.2.23` 和 `3.2.23` 都有，现在循环剥前缀再统一补一个 v。\n\n首页标签条不再出现「精选 精选 全部」：第一格固定 `精选`，平台返回的 `精选`/`全部`/`推荐`/`默认` 自动过滤且同名去重。\n\n歌单封面右下角的黑「97 首」去掉了，封面保持干净；数量挪到副信息行「97 首 · 创建者」，标题固定两行但不写死高度，单行标题下不再留一块白。\n\n榜单卡改成奇偶交替：奇数用主题浅色面，偶数纯白 + 细描边，两张卡不再糊在一起。\n\n### 六套主题\n\n设置页改成**色卡格子**（每格三个点：页面底 / 卡片面 / 强调色），六套实体主题 + 跟随系统：\n\n- **纯净浅灰**（默认）`#FFFFFF` 画布 + `#E5E5EA` 胶囊 + `#3A3A3C` 主按钮\n- **暖纸象牙** `#FAF8F4` 画布 + 白卡 + `#6B5E51` 暖褐强调\n- **晴空潮汐** `#F4F8FB` 画布 + `#2E6F9E` 深青强调 + `#E3EEF7` 选中胶囊\n- **松雾浅绿** `#F4F8F5` 画布 + `#3A7A62` 森林绿强调 + `#E1EFE8` 选中胶囊\n- **樱雾浅粉** `#FDF7F8` 画布 + `#B55D6F` 豆沙玫瑰强调 + `#F6E4E8` 选中胶囊\n- **沉稳深灰** `#141416` 画布 + `#1F1F23` 卡片 + `#D8DCE3` 焦点（不是死黑，不是刺眼白）\n\n老配置全部平滑回退到纯净浅灰——特别是 2.0.x 的 `sky` 不会自动变成晴空潮汐，不替老用户做审美决定。主题 key 存字符串不存序号。\n\n### 顺手修的一个真 bug\n\n`extra[\"hash\"]` 是空串时会被当成有效值塞进 JSON，脚本拿空 hash 去拼 URL 直接 404。现在空值一律退回 songId 兜底。\n\n### 验证\n\n- 单元测试 **738 个全绿，0 失败**（新增 52 个：死锁 4 / UA 12 / meta 嵌套 7 / 去 vv + 标签 15 / Range 测速 9 / 看门狗 5）\n- 双端 Debug + Release 构建通过，R8 存活，签名与 1.9.43 逐字节一致\n- versionCode 201030 > 128009，不会触发降级拒装\n- 零私有凭据、零 K×H、旧仓库与电脑版工程零改动\n"
+    },
     {
       "version": "2.1.2",
       "notes": "## 潮汐音乐 2.1.2\n\n### 修好了四个真机问题\n\n**1. 胶囊按钮变成空白药丸**\n主题里 12 个文字样式的行高被当成了「字号倍数」，一个 14sp 的正文算出了 294sp 的行高，\n于是所有胶囊里的文字都被顶到容器外面，只剩下一排空药丸。\n现在行高全部改回正常倍数，胶囊里的文字用紧凑行高垂直居中；另外加了一条守卫，\n以后任何样式的行高只要超过字号的 2.5 倍，编译期就会直接报错。\n\n**2. 首页和五大平台的数据加载不出来**\n- 默认平台改成 QQ 音乐，与胶囊第一位一致（以前默认酷我）。\n- 酷我的榜单、榜单曲目、歌单分类、推荐歌单全部换了新接口。原来的接口要 CSRF\n  token，而网站已经不再下发这个 token 了；榜单曲目的时长也改读真实时长字段，\n  之前读到的是 29 秒的试听长度。\n- 网易云和咪咕也换成了当前还能用的接口，咪咕的 Referer 必须是 app.c.nf.migu.cn。\n- 修掉一个只在真机上才会崩的坑：网易云榜单接口返回的 JSON 里有重复的键，\n  安卓自带的解析器遇到重复键会直接抛异常（浏览器和 Node 都是静默取最后一个），\n  现在解析前会自动把重复键压平。\n- 接口偶发抽风时不再把原始报错甩给用户（以前会显示「接口返回看不懂了：无 data」），\n  改成一句温和提示加一个「重试」按钮；每日推荐的首个榜单挂了会自动换第二个榜单。\n\n**3. 去掉那层发蓝的脏灰**\n亮色改成纯白页面 + 苹果标准中性灰，三通道完全对齐，不再有冷调蓝感；\n暗色换成沉稳的炭灰。胶囊选中态不再是大黑药丸，改成浅灰底 + 深炭色粗体字。\n设置里的主题名改成「纯净浅灰 / 沉稳深灰 / 跟随系统」。\n\n**4. 内置音源从 2 套扩到 4 套**\n新增「星海音乐源 v3.2.23」和「全豆要[聚合音源] v4.1」，两套都实测能拿到真实音频。\n四套脚本逐份做过静态审计，没有任何硬编码的私有 key、卡密或授权码。\n升级到 2.1.2 后，新增的内置音源会自动打开，不用手动导入。\n\n顺带修了旧版数据迁移的一个遗漏：以前按音源名字去重，同名的不同版本会被丢掉\n（你原来的库里 38 个音源里有 3 组同名），现在改成按脚本内容比对，一条都不会少。\n之前已经迁移过的话，这次启动会自动补一次，不会重复导入、也不会删你现有的任何东西。\n\n### 升级方式\n应用内「检查更新」直接下，或者从下面的链接手动下载。覆盖安装即可，数据和设置都保留。\n\n- 手机：`TideMusic-v2.1.2-arm64.apk`\n- 平板：`TideMusic-Pad-v2.1.2-arm64.apk`\n"
@@ -17,41 +21,37 @@
     {
       "version": "2.0.0",
       "notes": "## 潮汐音乐 2.0.0\n\n这是 2.0 的第一个候选版本，也是**原生重写的完结篇**。\n\n### 更新器（防投毒）\n\n- 应用内更新改用 **Ed25519 离线验签**：清单必须通过内置公钥校验才会被采用。\n  7 个更新源里任何一个被劫持、返回伪造的高版本号，都会被直接丢弃。\n- 纯 Kotlin 实现（RFC 8032），**不引入 BouncyCastle、不加 `.so`**，\n  兼容 Android 8.0+（系统自带 Ed25519 要到 Android 13，所以自己实现）。\n- 下载：128KB/2.5 秒测速择优、15 秒滑动窗口慢速自动换源、\n  落盘强制校验 size + sha256；断点复用已校验的包。\n- **下载与安装解耦**：没授权「安装未知应用」或取消了安装页，\n  不会丢进度、不会重下，再点一次「立即安装」即可。\n\n### 音效\n\n- 系统均衡器 + 重低音，7 种预设（关闭 / 流行 / 摇滚 / 人声增强 / 轻音乐 / 低音增强 / 自定义）。\n- 自定义 5 段频带，配置持久化，下次播放自动生效。\n- 设备不支持硬件音效时会温和提示，**不会崩溃，也不影响播放**。\n\n### 播放\n\n- 新增「允许与其他应用同时播放」开关：开启后不再抢占音频焦点。\n\n### 曲库（2.0 累积）\n\n- 收藏 / 自建歌单 / 最近播放全部落在本地数据库，红心全站实时联动。\n- 本地音乐双通道扫描（媒体库 + 授权目录），同名 `.lrc` 自动配对。\n- 下载管理：2 并发 + 断点续传，落到 `Music/TideMusic/`。\n- 桌面悬浮歌词：可拖动、锁定后触摸穿透，通知栏兜底解锁。\n- **1.9.x 数据无损迁移**：只读旧库，收藏/歌单/音源一次性搬过来，重复执行幂等。\n\n### 说明\n\n- 包名与签名与 1.9.43 完全一致，可直接覆盖升级。\n- 本版为候选版（rc1），若发现问题会在 2.0.x 修复。\n"
-    },
-    {
-      "version": "1.9.43",
-      "notes": "## 潮汐音乐 1.9.43"
     }
   ],
   "apk": {
     "phone": {
-      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-v2.1.3-arm64.apk",
+      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-v2.1.4-arm64.apk",
       "mirrors": [
-        "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-v2.1.3-arm64.apk",
-        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-v2.1.3-arm64.apk",
-        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-v2.1.3-arm64.apk",
-        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-v2.1.3-arm64.apk",
-        "https://gh-proxy.org/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-v2.1.3-arm64.apk",
-        "https://hub.gitmirror.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-v2.1.3-arm64.apk",
-        "https://github.moeyy.xyz/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-v2.1.3-arm64.apk"
+        "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-v2.1.4-arm64.apk",
+        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-v2.1.4-arm64.apk",
+        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-v2.1.4-arm64.apk",
+        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-v2.1.4-arm64.apk",
+        "https://gh-proxy.org/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-v2.1.4-arm64.apk",
+        "https://hub.gitmirror.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-v2.1.4-arm64.apk",
+        "https://github.moeyy.xyz/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-v2.1.4-arm64.apk"
       ],
-      "sha256": "f2bcdc1b640a5ad4eb45dd146e0f30102aac85b522f7b140230acdc2ec0b9d1d",
-      "size": 4913165
+      "sha256": "0d134eb2396ce8fb002b4231d1941ff9378508c4ab69dde94c429c0427d23195",
+      "size": 4913153
     },
     "tablet": {
-      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-Pad-v2.1.3-arm64.apk",
+      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-Pad-v2.1.4-arm64.apk",
       "mirrors": [
-        "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-Pad-v2.1.3-arm64.apk",
-        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-Pad-v2.1.3-arm64.apk",
-        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-Pad-v2.1.3-arm64.apk",
-        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-Pad-v2.1.3-arm64.apk",
-        "https://gh-proxy.org/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-Pad-v2.1.3-arm64.apk",
-        "https://hub.gitmirror.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-Pad-v2.1.3-arm64.apk",
-        "https://github.moeyy.xyz/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.3/TideMusic-Pad-v2.1.3-arm64.apk"
+        "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-Pad-v2.1.4-arm64.apk",
+        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-Pad-v2.1.4-arm64.apk",
+        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-Pad-v2.1.4-arm64.apk",
+        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-Pad-v2.1.4-arm64.apk",
+        "https://gh-proxy.org/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-Pad-v2.1.4-arm64.apk",
+        "https://hub.gitmirror.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-Pad-v2.1.4-arm64.apk",
+        "https://github.moeyy.xyz/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.4/TideMusic-Pad-v2.1.4-arm64.apk"
       ],
-      "sha256": "0bf25f1b4e3dd6efc71e1e9b82598c6e90ee1863c1dbd35d8241b76b39653f13",
-      "size": 4913185
+      "sha256": "217d778ef6915c326bb980146da9bc4129337c2c6f3abc0898e3f10d62f2183a",
+      "size": 4913173
     }
   },
-  "sig": "UxEWRx6oMKJqj0DiPh4lBqIychmdIZkhuaYFfG0q1pWBolxS7se0hIpJRIuLBz9bPAJ8S/QGHuVHL1ZCkS0JDg=="
+  "sig": "b4xPvKaSijxt/T2WKsdsFU9M3L6gnvkJMxQ3+Gf8VgPY+9Xy1BmMlw2YreDQibPFdbDfje00C/buzRwsl6NZAA=="
 }
