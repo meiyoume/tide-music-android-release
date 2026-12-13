@@ -1,7 +1,11 @@
 {
-  "version": "2.1.0",
-  "notes": "## 潮汐音乐 2.1.0\n\n黑白极简的彻底重做，加上多音源接力。界面全部按新原型 1:1 重写，旧 32 个界面文件整体删除。\n\n### 视觉：高级灰白 / 深岩暗灰\n\n- 两套主题全部换成克制柔和的冷调钛灰，**去掉死黑按钮与大黑块**。\n- 高级灰白（默认）：云雾灰白画布 `#F5F6F8`，纯白卡片配 1dp 冷灰描边，主强调色是钛空灰 `#525864`（按压 `#434954`）。\n- 深岩暗灰：画布 `#121418`，炭岩灰卡片 `#1A1D23`，主强调色为柔和浅银灰 `#D2D7E0`（按压 `#BFC5D0`），不再用刺眼纯白。\n- 每日推荐大卡、悬浮迷你条、榜单编号封面三处原来最重的深色块，各自换成浅岩灰 / 纯白浮起 / 深炭岩灰，都有 1dp 细描边。\n- 轻提示 Toast 改成柔和石墨灰，收藏红心用克制深红 `#C23B43`（暗色 `#E05A61`）。\n- 老用户的主题选择原样保留（DataStore key 未变），2.0.x 的旧皮肤 key 一律平滑回退到高级灰白。\n\n### 布局\n\n- 手机：底部三个 Tab + 悬浮胶囊迷你条；迷你条左右滑切歌，阻尼跟手，超阈值才切。\n- 平板：`76 | 1fr | 340` 三栏，右侧 NOW PLAYING 面板可折叠成底部迷你条。\n- 首页：问候大标题 → 搜索框 → 5 平台胶囊紧贴其下 → 每日推荐大卡（按平台 + 日期缓存）→ 精选歌单 → 新歌速递。\n- 榜单页：编号封面 + Top3 懒加载。\n- 全屏播放页：删掉底部旧 6 键文字栏，封面 0.86↔1.0 无呼吸循环、双击收藏；「⋯」抽屉是换源播放 / 加入歌单 / 下载 / 音效 / 倍速 / 定时关闭 / 桌面歌词 / 分享。\n\n### 多音源\n\n- 内置 2 套零私有凭据的公开音源（lx-玉宁熙-Pro v1.2.2、gdstudio 1.0.1），随包进 `assets/builtin-sources`，冷启动按 revision 同步，sha256 逐字节校验。\n- 内置源同步只动 `builtinKey` 相同的行，**绝不覆盖用户手动导入的音源**；用户删掉的内置源不会自动复活。\n- SmartSourceResolver 按「星标 → 可用率 → 未冷却」严格串行接力，全部失败才跨平台 Fallback。\n- 手动换源保留播放进度，换源后队列当前格替换成新平台同一首，两种事件顺序都不掉链。\n- 音源管理：导入（链接或文件）/ 一键体检 / 三栏统计 / 星标 / 二次确认删除 / 启停 / 平台标签 / 重置冷却 / 恢复内置音源。\n\n### 平台接口\n\n- 酷狗歌单与榜单改用 mobilecdn v3 公开 JSON（真分页、每页 30），不再抓 HTML 正则。\n- 榜单 id 按实测校正：新歌榜 74534、内地榜 31308、DJ热歌榜 24971。\n\n### 稳定性\n\n- 首页四组数据与榜单 / 搜索 / 详情共用一把串行闸，任何时刻只有一个浏览请求在飞，不再互相打架。\n- 单元测试 662 个全离线通过，测试 JVM 强制走不可达代理，不会碰任何音乐平台。\n\n### 升级说明\n\n- 包名与签名与 1.9.43 / 2.0.0 完全一致，可直接覆盖安装，收藏、歌单、音源全部继承。\n- 2.0.0 及更早版本的点「检查更新」即可升到本版。\n",
+  "version": "2.1.1",
+  "notes": "## 潮汐音乐 2.1.1\n\n修一个会导致 1.9.43 用户完全装不上新版的严重问题。\n\n### 修了什么\n\n**从 1.9.43 点更新会被安装器拒绝。** 症状是安装时弹「已安装更高版本」，装不进去。\n\n原因是旧版 1.9.43 的 RN 工程用了 `splits.abi` 分 ABI 打包规则，实际写进 APK 的 `versionCode`\n会被算成 `基础版本号 × 1000 + ABI 序号`：\n- arm64 单架构包真实值是 **128003**\n- universal 包真实值是 **128009**\n\n而 2.1.0 的 `versionCode` 只有 **210**。`210 < 128003`，安卓安装器按「降级安装」直接拒装。\n\n2.1.1 把 `versionCode` 提到 **201010**，并确立长期号段规范：\n\n```\nversionCode = major × 100000 + minor × 1000 + patch × 10\n```\n\n2.1.1 → `201010`，2.1.2 → `201020`，2.2.0 → `202000`。\n这条规范保证 2.x 起的每个版本都远大于 1.9.43 的 128009，再也不会踩这个坑。\n\n### 加了防回归门禁\n\n发布体检里新增两道硬断言，从 Release APK 的 AndroidManifest 直接读真实 `versionCode`：\n\n- 必须**严格大于 128009**，否则构建门禁直接失败；\n- 必须**等于当前预期值 201010**，且符合上面的号段规范。\n\n这道断言做过反向验证：把期望值改成 `210`、`128003`、`128009` 都会让门禁失败退出，\n只有 `201010` 通过。以后再有人手滑写小版本号，发版流程会当场拦下。\n\n### 界面与功能\n\n与 2.1.0 完全一致，没有其他改动：高级灰白 / 深岩暗灰双主题、手机三 Tab + 悬浮迷你条、\n平板三栏、首页 5 平台联动、多音源串行接力、酷狗 mobilecdn v3 接口。\n\n### 升级说明\n\n- **1.9.43 用户这次可以正常升级了**，覆盖安装即可，收藏 / 歌单 / 音源全部继承。\n- 已经在 2.1.0 的用户同样能升，`201010 > 210`。\n- 包名与签名与 1.9.43 逐字节一致，不需要卸载重装。\n",
   "history": [
+    {
+      "version": "2.1.0",
+      "notes": "## 潮汐音乐 2.1.0\n\n黑白极简的彻底重做，加上多音源接力。界面全部按新原型 1:1 重写，旧 32 个界面文件整体删除。\n\n### 视觉：高级灰白 / 深岩暗灰\n\n- 两套主题全部换成克制柔和的冷调钛灰，**去掉死黑按钮与大黑块**。\n- 高级灰白（默认）：云雾灰白画布 `#F5F6F8`，纯白卡片配 1dp 冷灰描边，主强调色是钛空灰 `#525864`（按压 `#434954`）。\n- 深岩暗灰：画布 `#121418`，炭岩灰卡片 `#1A1D23`，主强调色为柔和浅银灰 `#D2D7E0`（按压 `#BFC5D0`），不再用刺眼纯白。\n- 每日推荐大卡、悬浮迷你条、榜单编号封面三处原来最重的深色块，各自换成浅岩灰 / 纯白浮起 / 深炭岩灰，都有 1dp 细描边。\n- 轻提示 Toast 改成柔和石墨灰，收藏红心用克制深红 `#C23B43`（暗色 `#E05A61`）。\n- 老用户的主题选择原样保留（DataStore key 未变），2.0.x 的旧皮肤 key 一律平滑回退到高级灰白。\n\n### 布局\n\n- 手机：底部三个 Tab + 悬浮胶囊迷你条；迷你条左右滑切歌，阻尼跟手，超阈值才切。\n- 平板：`76 | 1fr | 340` 三栏，右侧 NOW PLAYING 面板可折叠成底部迷你条。\n- 首页：问候大标题 → 搜索框 → 5 平台胶囊紧贴其下 → 每日推荐大卡（按平台 + 日期缓存）→ 精选歌单 → 新歌速递。\n- 榜单页：编号封面 + Top3 懒加载。\n- 全屏播放页：删掉底部旧 6 键文字栏，封面 0.86↔1.0 无呼吸循环、双击收藏；「⋯」抽屉是换源播放 / 加入歌单 / 下载 / 音效 / 倍速 / 定时关闭 / 桌面歌词 / 分享。\n\n### 多音源\n\n- 内置 2 套零私有凭据的公开音源（lx-玉宁熙-Pro v1.2.2、gdstudio 1.0.1），随包进 `assets/builtin-sources`，冷启动按 revision 同步，sha256 逐字节校验。\n- 内置源同步只动 `builtinKey` 相同的行，**绝不覆盖用户手动导入的音源**；用户删掉的内置源不会自动复活。\n- SmartSourceResolver 按「星标 → 可用率 → 未冷却」严格串行接力，全部失败才跨平台 Fallback。\n- 手动换源保留播放进度，换源后队列当前格替换成新平台同一首，两种事件顺序都不掉链。\n- 音源管理：导入（链接或文件）/ 一键体检 / 三栏统计 / 星标 / 二次确认删除 / 启停 / 平台标签 / 重置冷却 / 恢复内置音源。\n\n### 平台接口\n\n- 酷狗歌单与榜单改用 mobilecdn v3 公开 JSON（真分页、每页 30），不再抓 HTML 正则。\n- 榜单 id 按实测校正：新歌榜 74534、内地榜 31308、DJ热歌榜 24971。\n\n### 稳定性\n\n- 首页四组数据与榜单 / 搜索 / 详情共用一把串行闸，任何时刻只有一个浏览请求在飞，不再互相打架。\n- 单元测试 662 个全离线通过，测试 JVM 强制走不可达代理，不会碰任何音乐平台。\n\n### 升级说明\n\n- 包名与签名与 1.9.43 / 2.0.0 完全一致，可直接覆盖安装，收藏、歌单、音源全部继承。\n- 2.0.0 及更早版本的点「检查更新」即可升到本版。\n"
+    },
     {
       "version": "2.0.0",
       "notes": "## 潮汐音乐 2.0.0\n\n这是 2.0 的第一个候选版本，也是**原生重写的完结篇**。\n\n### 更新器（防投毒）\n\n- 应用内更新改用 **Ed25519 离线验签**：清单必须通过内置公钥校验才会被采用。\n  7 个更新源里任何一个被劫持、返回伪造的高版本号，都会被直接丢弃。\n- 纯 Kotlin 实现（RFC 8032），**不引入 BouncyCastle、不加 `.so`**，\n  兼容 Android 8.0+（系统自带 Ed25519 要到 Android 13，所以自己实现）。\n- 下载：128KB/2.5 秒测速择优、15 秒滑动窗口慢速自动换源、\n  落盘强制校验 size + sha256；断点复用已校验的包。\n- **下载与安装解耦**：没授权「安装未知应用」或取消了安装页，\n  不会丢进度、不会重下，再点一次「立即安装」即可。\n\n### 音效\n\n- 系统均衡器 + 重低音，7 种预设（关闭 / 流行 / 摇滚 / 人声增强 / 轻音乐 / 低音增强 / 自定义）。\n- 自定义 5 段频带，配置持久化，下次播放自动生效。\n- 设备不支持硬件音效时会温和提示，**不会崩溃，也不影响播放**。\n\n### 播放\n\n- 新增「允许与其他应用同时播放」开关：开启后不再抢占音频焦点。\n\n### 曲库（2.0 累积）\n\n- 收藏 / 自建歌单 / 最近播放全部落在本地数据库，红心全站实时联动。\n- 本地音乐双通道扫描（媒体库 + 授权目录），同名 `.lrc` 自动配对。\n- 下载管理：2 并发 + 断点续传，落到 `Music/TideMusic/`。\n- 桌面悬浮歌词：可拖动、锁定后触摸穿透，通知栏兜底解锁。\n- **1.9.x 数据无损迁移**：只读旧库，收藏/歌单/音源一次性搬过来，重复执行幂等。\n\n### 说明\n\n- 包名与签名与 1.9.43 完全一致，可直接覆盖升级。\n- 本版为候选版（rc1），若发现问题会在 2.0.x 修复。\n"
@@ -17,33 +21,29 @@
     {
       "version": "1.9.41",
       "notes": "进度条点击回弹的正式修复（删除诊断面板）。"
-    },
-    {
-      "version": "1.9.40",
-      "notes": "诊断版：seek 后设备内事件录制浮层（临时）。"
     }
   ],
   "apk": {
     "phone": {
-      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.0/TideMusic-v2.1.0-arm64.apk",
+      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.1/TideMusic-v2.1.1-arm64.apk",
       "mirrors": [
-        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.0/TideMusic-v2.1.0-arm64.apk",
-        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.0/TideMusic-v2.1.0-arm64.apk",
-        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.0/TideMusic-v2.1.0-arm64.apk"
+        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.1/TideMusic-v2.1.1-arm64.apk",
+        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.1/TideMusic-v2.1.1-arm64.apk",
+        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.1/TideMusic-v2.1.1-arm64.apk"
       ],
-      "sha256": "ae6b657bb9a499e716b4fba2aeecbc0ecdf33efcfcb03d762e4087677f818859",
+      "sha256": "d46edd7940cabcbae0483632621ded0ba89881dab27de6c402eb929f11e566eb",
       "size": 4868145
     },
     "tablet": {
-      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.0/TideMusic-Pad-v2.1.0-arm64.apk",
+      "url": "https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.1/TideMusic-Pad-v2.1.1-arm64.apk",
       "mirrors": [
-        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.0/TideMusic-Pad-v2.1.0-arm64.apk",
-        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.0/TideMusic-Pad-v2.1.0-arm64.apk",
-        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.0/TideMusic-Pad-v2.1.0-arm64.apk"
+        "https://gh-proxy.com/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.1/TideMusic-Pad-v2.1.1-arm64.apk",
+        "https://ghproxy.net/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.1/TideMusic-Pad-v2.1.1-arm64.apk",
+        "https://ghfast.top/https://github.com/meiyoume/tide-music-android-release/releases/download/v2.1.1/TideMusic-Pad-v2.1.1-arm64.apk"
       ],
-      "sha256": "51012046eca33adce2c26585f425c7d86e8484cb215c68210ce7fb044e598a97",
+      "sha256": "a86c18579771ec989b6e446ccef9d80e6d296897ea5f5d14e419a470c025051b",
       "size": 4868165
     }
   },
-  "sig": "/8BRvGhJO86jQRrYB3yQjDLn67HubIdbPew+0FgqUgbWThjJOVk8XLgEAu/XUI2HVGhbGa087kmQJZhiYwOQCA=="
+  "sig": "1BjnXgNeTVDKtKmAylmXTx/22BeYCUnwlI9fSyI+kSBKXA79uE1Gn+/ApAUQzsdDfA8IytBN69Tblwn8C+coDw=="
 }
